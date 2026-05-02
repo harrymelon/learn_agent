@@ -9,21 +9,20 @@ import (
 	"strings"
 	"sync"
 
-	"learn_agent/agent"
+	"learn_agent/service"
 )
 
-const Version = "v0.3.0"
+const Version = "v0.4.0"
 
-type AgentFactory func() *agent.Agent
-
-func Run(factory AgentFactory) error {
+func Run(agentService *service.AgentService) error {
 	reader := bufio.NewScanner(os.Stdin)
-	localAgent := factory()
-	state := &interruptState{agent: localAgent}
+	session := agentService.NewSession()
+	sessionID := session.SessionID
+	state := &interruptState{service: agentService, sessionID: sessionID}
 	stopInterrupts := handleInterrupts(state)
 	defer stopInterrupts()
 
-	printBanner(localAgent)
+	printBanner(sessionID)
 
 	for {
 		fmt.Print("\n你 > ")
@@ -39,17 +38,18 @@ func Run(factory AgentFactory) error {
 
 		switch input {
 		case "/exit":
-			localAgent.Close()
+			_, _ = agentService.CloseSession(sessionID)
 			fmt.Println("bye")
 			return nil
 
 		case "/new":
-			localAgent.Close()
-			localAgent = factory()
-			state.setAgent(localAgent)
+			_, _ = agentService.CloseSession(sessionID)
+			session := agentService.NewSession()
+			sessionID = session.SessionID
+			state.setSession(sessionID)
 			clearScreen()
 			fmt.Println("已开启新 session。")
-			printBanner(localAgent)
+			printBanner(sessionID)
 			continue
 
 		case "/help":
@@ -59,7 +59,9 @@ func Run(factory AgentFactory) error {
 
 		ctx, cancel := context.WithCancel(context.Background())
 		state.start(cancel)
-		answer, err := localAgent.RunTurn(ctx, input)
+		result, err := agentService.RunTurn(ctx, sessionID, input)
+		sessionID = result.SessionID
+		state.setSession(sessionID)
 		state.finish()
 		cancel()
 
@@ -74,22 +76,23 @@ func Run(factory AgentFactory) error {
 		}
 
 		fmt.Println("\nAgent >")
-		fmt.Println(answer)
+		fmt.Println(result.Answer)
 	}
 }
 
 type interruptState struct {
-	mu      sync.Mutex
-	agent   *agent.Agent
-	cancel  context.CancelFunc
-	running bool
+	mu        sync.Mutex
+	service   *service.AgentService
+	sessionID string
+	cancel    context.CancelFunc
+	running   bool
 }
 
-func (s *interruptState) setAgent(localAgent *agent.Agent) {
+func (s *interruptState) setSession(sessionID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	s.agent = localAgent
+	s.sessionID = sessionID
 }
 
 func (s *interruptState) start(cancel context.CancelFunc) {
@@ -117,8 +120,8 @@ func (s *interruptState) interrupt() bool {
 		return true
 	}
 
-	if s.agent != nil {
-		s.agent.Close()
+	if s.service != nil && s.sessionID != "" {
+		_, _ = s.service.CloseSession(s.sessionID)
 	}
 	return false
 }
@@ -152,14 +155,14 @@ func handleInterrupts(state *interruptState) func() {
 	}
 }
 
-func printBanner(localAgent *agent.Agent) {
+func printBanner(sessionID string) {
 	fmt.Println("Local Agent " + Version)
 	fmt.Println("输入 /help 查看命令，输入 /exit 退出。")
-	printSession(localAgent)
+	printSession(sessionID)
 }
 
-func printSession(localAgent *agent.Agent) {
-	fmt.Println("当前 session:", localAgent.Session.ID)
+func printSession(sessionID string) {
+	fmt.Println("当前 session:", sessionID)
 }
 
 func printHelp() {

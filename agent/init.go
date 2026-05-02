@@ -1,8 +1,18 @@
 package agent
 
-import "time"
+import (
+	"fmt"
+	"sync"
+	"time"
+)
 
 const DefaultMaxSteps = 8
+
+var sessionIDGenerator = struct {
+	sync.Mutex
+	second string
+	seq    int
+}{}
 
 func NewDefaultAgent(llm LLMClient) *Agent {
 	messages := initMessages()
@@ -21,11 +31,26 @@ func newSession(messages []Message) *Session {
 	now := time.Now()
 
 	return &Session{
-		ID:        now.Format("20060102-150405"),
+		ID:        newSessionID(now),
 		StartedAt: now,
 		Messages:  messages,
 		Events:    []TraceEvent{},
 	}
+}
+
+func newSessionID(now time.Time) string {
+	second := now.Format("20060102-150405")
+
+	sessionIDGenerator.Lock()
+	defer sessionIDGenerator.Unlock()
+
+	if sessionIDGenerator.second != second {
+		sessionIDGenerator.second = second
+		sessionIDGenerator.seq = 0
+	}
+
+	sessionIDGenerator.seq++
+	return fmt.Sprintf("%s-%03d", second, sessionIDGenerator.seq)
 }
 
 func initMessages() []Message {
