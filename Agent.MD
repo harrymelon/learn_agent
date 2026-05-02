@@ -108,10 +108,13 @@ for step := 0; step < maxSteps; step++ {
 
 ```text
 main.go
-  只负责启动 Agent。
+  只负责组装依赖并启动 CLI REPL。
+
+cli/repl.go
+  负责命令行交互、读取用户输入、处理 /help、/new、/exit，并调用 Agent.RunTurn(prompt)。
 
 agent/agent.go
-  负责 Agent 主循环、step 调度、LLM 调用、工具调用、终止判断、事件记录。
+  负责 Agent 单轮 turn 的 step 调度、LLM 调用、工具调用、终止判断和 session 保存。
 
 agent/model.go
   定义 Message、ToolCall、Tool、Session、TraceEvent。
@@ -148,11 +151,70 @@ agent/store.go
 当前 `main.go` 只做组装：
 
 ```go
-localAgent := agent.NewDefaultAgent(llm.NewDeepSeekClient())
-localAgent.Run()
+err := cli.Run(func() *agent.Agent {
+    return agent.NewDefaultAgent(llm.NewDeepSeekClient())
+})
 ```
 
 这使得后续替换模型供应商、替换日志输出、替换持久化方式时，不需要修改 Agent 主循环。
+
+## 版本记录
+
+### v0.1.0
+
+第一个固定输入版本：
+
+- 使用固定 prompt 启动。
+- Agent 自动查看本地文件并总结项目状态。
+- 支持 DeepSeek LLM、工具调用、TraceEvent、Session 持久化。
+
+### v0.2.0
+
+第一个 REPL 交互版本：
+
+- 新增 CLI REPL。
+- 新增 `Agent.RunTurn(prompt)`。
+- 用户输入不再写死在程序里。
+- 支持 `/help`、`/new`、`/exit`。
+- 同一个 session 内可以连续多轮提问。
+- 每轮结束会保存 session 快照到 `data/session-*.json`。
+
+## REPL 模式
+
+运行：
+
+```bash
+go run .
+```
+
+交互命令：
+
+- `/help`：查看命令。
+- `/new`：开启新 session。
+- `/exit`：退出程序。
+
+普通输入会作为一轮 user prompt 传给：
+
+```go
+Agent.RunTurn(prompt)
+```
+
+一轮 turn 内部仍然是完整 Agent loop：
+
+```text
+append user message
+  -> LLM
+  -> tool call
+  -> tool result
+  -> LLM
+  -> final answer
+```
+
+示例 prompt，可直接复制到 REPL：
+
+```text
+帮我查看当前文件夹下有哪些文件。如果有 Go 文件，请读取 Go 文件内容，并总结这个项目现在是什么状态。
+```
 
 ## 第一版具体需求
 
@@ -200,7 +262,19 @@ DeepSeek 官方接口使用：
 
 当前日志策略：
 
+- `Session.Events` 保存完整结构化事件，用于回看和调试。
+- 前台默认使用 `ConsoleTraceCompact`，只打印短状态，例如 `thinking...`、`tool: list_files {"path":"agent"}`、`done: list_files`。
+- `ConsoleTraceVerbose` 会打印完整事件 JSON。
+- `ConsoleTraceSilent` 不打印前台过程，但仍然写入 `Session.Events`。
 - `llm_request` 默认不打印完整 `messages`，避免每轮重复输出全部历史上下文。
-- `llm_request` 默认打印 `message_summary`，包含每条 message 的 role、content 长度、reasoning_content 长度、tool_call 数量等。
-- `llm_response` 默认打印 `reasoning_content`，方便观察 DeepSeek thinking mode 是否返回了推理内容。
-- 如需排查完整上下文，可在 `agent/logger.go` 中把 `logLLMRequestMessages` 临时改为 `true`。
+- `llm_request` 默认保存 `message_summary`，包含每条 message 的 role、content 长度、reasoning_content 长度、tool_call 数量等。
+- `llm_response` 默认保存 `reasoning_content`，方便观察 DeepSeek thinking mode 是否返回了推理内容。
+- 如需排查完整上下文，可在 `agent/logger.go` 中把 `logLLMRequestMessages` 临时改为 `true`，或把 tracer 模式改成 `ConsoleTraceVerbose`。
+
+常用 session 查看命令：
+
+```bash
+jq '.events[] | {time, type, message}' data/session-xxx.json
+jq '.events[] | select(.type=="tool_call") | {time, tool: .data.tool_name, args: .data.arguments}' data/session-xxx.json
+jq '.events[] | select(.type=="final_answer") | .data.content' data/session-xxx.json
+```

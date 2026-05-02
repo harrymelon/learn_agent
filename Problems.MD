@@ -19,9 +19,11 @@
    - 工具执行失败时是否应该中断。
    - 工具结果过大时是否应该截断后再回填给 LLM。
 
-2. 还没有交互式输入
+2. CLI REPL 仍然是阻塞式
 
-   当前仍然使用固定 prompt，还没有实现命令行多轮输入。
+   当前已经支持命令行多轮输入，但运行一轮 Agent 时不能同时输入下一条 prompt。
+
+   后续如果要支持运行中中断、输入排队、快捷键，需要引入 `context.Context` 或 TUI 框架。
 
 3. Session 文件可能变大
 
@@ -29,7 +31,7 @@
 
 4. Tracer 目前只有 ConsoleTracer
 
-   当前事件会同时写入 `Session.Events` 并打印到终端。后续可以增加：
+   当前事件会写入 `Session.Events`，并通过 `ConsoleTracer` 选择 compact、verbose 或 silent 展示。后续可以增加：
 
    - `FileTracer`
    - `JSONLTracer`

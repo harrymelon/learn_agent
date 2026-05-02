@@ -4,8 +4,6 @@ import "time"
 
 const DefaultMaxSteps = 8
 
-const fixedUserPrompt = "帮我查看当前文件夹下有哪些文件。如果有 Go 文件，请读取 Go 文件内容，并总结这个项目现在是什么状态。"
-
 func NewDefaultAgent(llm LLMClient) *Agent {
 	messages := initMessages()
 
@@ -14,7 +12,7 @@ func NewDefaultAgent(llm LLMClient) *Agent {
 		Tools:    initTools(),
 		LLM:      llm,
 		Store:    FileSessionStore{Dir: "data"},
-		Tracer:   ConsoleTracer{},
+		Tracer:   ConsoleTracer{Mode: ConsoleTraceCompact},
 		MaxSteps: DefaultMaxSteps,
 	}
 }
@@ -35,10 +33,6 @@ func initMessages() []Message {
 		{
 			Role:    "system",
 			Content: "你是一个本地 Agent。你可以通过工具查看当前目录文件、读取 Go 文件、查看当前时间。你不能假装看过文件，必须先调用工具获得信息。",
-		},
-		{
-			Role:    "user",
-			Content: fixedUserPrompt,
 		},
 	}
 }

@@ -12,49 +12,60 @@ type Agent struct {
 	Store    SessionStore
 	Tracer   Tracer
 	MaxSteps int
-
-	finished bool
 }
 
-func (a *Agent) Run() error {
-	defer a.closeSession()
+func (a *Agent) RunTurn(prompt string) (string, error) {
+	if len(a.Session.Events) == 0 {
+		a.tracer().SessionStart(a.Session, a.Tools)
+	}
 
-	a.tracer().SessionStart(a.Session, a.Tools)
+	a.appendMessage(Message{
+		Role:    "user",
+		Content: prompt,
+	})
+
+	defer a.saveSession()
 
 	for step := 1; step <= a.MaxSteps; step++ {
-		if err := a.runStep(step); err != nil {
-			return err
+		answer, done, err := a.runStep(step)
+		if err != nil {
+			return "", err
 		}
 
-		if a.finished {
-			return nil
+		if done {
+			return answer, nil
 		}
 	}
 
 	a.tracer().MaxSteps(a.Session, a.MaxSteps)
-	fmt.Println("达到最大循环次数，Agent 没有生成最终回答。")
-	return nil
+	return "", fmt.Errorf("达到最大循环次数，Agent 没有生成最终回答")
 }
 
-func (a *Agent) runStep(step int) error {
+func (a *Agent) Close() {
+	now := time.Now()
+	a.Session.EndedAt = &now
+	a.saveSession()
+}
+
+func (a *Agent) runStep(step int) (string, bool, error) {
 	a.tracer().LLMRequest(a.Session, step, a.LLM, a.Tools)
 
 	assistantMessage, err := a.LLM.Chat(a.Session.Messages, a.Tools)
 	if err != nil {
 		a.tracer().Error(a.Session, step, err)
-		return err
+		return "", false, err
 	}
 
 	a.appendMessage(assistantMessage)
 	a.tracer().LLMResponse(a.Session, step, assistantMessage)
 
 	if isFinalMessage(assistantMessage) {
-		a.finish(assistantMessage.Content)
-		return nil
+		a.tracer().FinalAnswer(a.Session, assistantMessage.Content)
+		return assistantMessage.Content, true, nil
 	}
 
 	a.executeToolCalls(step, assistantMessage.ToolCalls)
-	return nil
+	return "", false, nil
 }
 
 func (a *Agent) executeToolCalls(step int, calls []ToolCall) {
@@ -76,16 +87,7 @@ func (a *Agent) appendMessage(message Message) {
 	a.Session.Messages = append(a.Session.Messages, message)
 }
 
-func (a *Agent) finish(content string) {
-	a.finished = true
-	a.tracer().FinalAnswer(a.Session, content)
-	fmt.Println(content)
-}
-
-func (a *Agent) closeSession() {
-	now := time.Now()
-	a.Session.EndedAt = &now
-
+func (a *Agent) saveSession() {
 	if a.Store == nil {
 		return
 	}

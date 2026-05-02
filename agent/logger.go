@@ -13,7 +13,17 @@ const logLLMRequestMessages = false
 const logLLMRequestMessageSummary = true
 const logLLMReasoningContent = true
 
-type ConsoleTracer struct{}
+type ConsoleTraceMode string
+
+const (
+	ConsoleTraceCompact ConsoleTraceMode = "compact"
+	ConsoleTraceVerbose ConsoleTraceMode = "verbose"
+	ConsoleTraceSilent  ConsoleTraceMode = "silent"
+)
+
+type ConsoleTracer struct {
+	Mode ConsoleTraceMode
+}
 
 func (t ConsoleTracer) SessionStart(session *Session, tools map[string]Tool) {
 	t.record(session, "session_start", "Session 开始", map[string]any{
@@ -108,7 +118,22 @@ func (t ConsoleTracer) record(session *Session, eventType string, message string
 	}
 
 	session.Events = append(session.Events, event)
-	printEvent(event)
+
+	switch t.mode() {
+	case ConsoleTraceCompact:
+		printCompactEvent(event)
+	case ConsoleTraceVerbose:
+		printEvent(event)
+	case ConsoleTraceSilent:
+		return
+	}
+}
+
+func (t ConsoleTracer) mode() ConsoleTraceMode {
+	if t.Mode == "" {
+		return ConsoleTraceCompact
+	}
+	return t.Mode
 }
 
 type NoopTracer struct{}
@@ -136,6 +161,43 @@ func printEvent(event TraceEvent) {
 	}
 
 	fmt.Println(truncateEventText(string(data)))
+}
+
+func printCompactEvent(event TraceEvent) {
+	switch event.Type {
+	case "session_start":
+		fmt.Println("session:", compactString(event, "session_id"))
+
+	case "llm_request":
+		fmt.Println("thinking...")
+
+	case "llm_response":
+		toolCount := compactInt(event, "tool_call_count")
+		if toolCount > 0 {
+			fmt.Printf("planning: %d tool call(s)\n", toolCount)
+		}
+
+	case "tool_call":
+		name := compactString(event, "tool_name")
+		args := compactToolArgs(compactString(event, "arguments"))
+		if args == "" {
+			fmt.Println("tool:", name)
+			return
+		}
+		fmt.Printf("tool: %s %s\n", name, args)
+
+	case "tool_result":
+		fmt.Println("done:", compactString(event, "tool_name"))
+
+	case "final_answer":
+		return
+
+	case "error":
+		fmt.Println("error:", compactString(event, "error"))
+
+	case "max_steps":
+		fmt.Println("max steps reached")
+	}
 }
 
 func toolNames(tools map[string]Tool) []string {
@@ -173,6 +235,55 @@ func summarizeMessages(messages []Message) []map[string]any {
 		})
 	}
 	return result
+}
+
+func compactString(event TraceEvent, key string) string {
+	data, ok := event.Data.(map[string]any)
+	if !ok {
+		return ""
+	}
+
+	value, ok := data[key]
+	if !ok || value == nil {
+		return ""
+	}
+
+	return fmt.Sprint(value)
+}
+
+func compactInt(event TraceEvent, key string) int {
+	data, ok := event.Data.(map[string]any)
+	if !ok {
+		return 0
+	}
+
+	value, ok := data[key]
+	if !ok || value == nil {
+		return 0
+	}
+
+	switch v := value.(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	default:
+		return 0
+	}
+}
+
+func compactToolArgs(args string) string {
+	if args == "" || args == "{}" {
+		return ""
+	}
+
+	if len(args) > 80 {
+		return args[:80] + "..."
+	}
+
+	return args
 }
 
 func truncateEventText(text string) string {

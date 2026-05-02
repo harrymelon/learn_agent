@@ -1,0 +1,83 @@
+package cli
+
+import (
+	"bufio"
+	"fmt"
+	"os"
+	"strings"
+
+	"learn_agent/agent"
+)
+
+const Version = "v0.2.0"
+
+type AgentFactory func() *agent.Agent
+
+func Run(factory AgentFactory) error {
+	reader := bufio.NewScanner(os.Stdin)
+	localAgent := factory()
+
+	printBanner(localAgent)
+
+	for {
+		fmt.Print("\n你 > ")
+
+		if !reader.Scan() {
+			return reader.Err()
+		}
+
+		input := strings.TrimSpace(reader.Text())
+		if input == "" {
+			continue
+		}
+
+		switch input {
+		case "/exit":
+			localAgent.Close()
+			fmt.Println("bye")
+			return nil
+
+		case "/new":
+			localAgent.Close()
+			localAgent = factory()
+			clearScreen()
+			fmt.Println("已开启新 session。")
+			printBanner(localAgent)
+			continue
+
+		case "/help":
+			printHelp()
+			continue
+		}
+
+		answer, err := localAgent.RunTurn(input)
+		if err != nil {
+			fmt.Println("Agent 执行失败:", err)
+			continue
+		}
+
+		fmt.Println("\nAgent >")
+		fmt.Println(answer)
+	}
+}
+
+func printBanner(localAgent *agent.Agent) {
+	fmt.Println("Local Agent " + Version)
+	fmt.Println("输入 /help 查看命令，输入 /exit 退出。")
+	printSession(localAgent)
+}
+
+func printSession(localAgent *agent.Agent) {
+	fmt.Println("当前 session:", localAgent.Session.ID)
+}
+
+func printHelp() {
+	fmt.Println("可用命令：")
+	fmt.Println("  /help  查看帮助")
+	fmt.Println("  /new   开启新 session")
+	fmt.Println("  /exit  退出")
+}
+
+func clearScreen() {
+	fmt.Print("\033[H\033[2J")
+}
