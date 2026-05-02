@@ -1,6 +1,9 @@
 package agent
 
-import "time"
+import (
+	"context"
+	"time"
+)
 
 type Message struct {
 	Role             string     `json:"role"`
@@ -20,10 +23,12 @@ type ToolCall struct {
 }
 
 type Tool struct {
-	Type     string                                    `json:"type"`
-	Function ToolSpec                                  `json:"function"`
-	Handler  func(args map[string]any) (string, error) `json:"-"`
+	Type     string      `json:"type"`
+	Function ToolSpec    `json:"function"`
+	Handler  ToolHandler `json:"-"`
 }
+
+type ToolHandler func(ctx context.Context, args map[string]any) (string, error)
 
 type ToolSpec struct {
 	Name        string         `json:"name"`
@@ -44,4 +49,14 @@ type TraceEvent struct {
 	Type    string    `json:"type"`
 	Message string    `json:"message"`
 	Data    any       `json:"data,omitempty"`
+}
+
+type ToolExecution struct {
+	ToolName      string `json:"tool_name"`
+	Arguments     string `json:"arguments"`
+	Content       string `json:"content"`
+	LLMContent    string `json:"llm_content"`
+	Truncated     bool   `json:"truncated"`
+	OriginalBytes int    `json:"original_bytes"`
+	Error         string `json:"error,omitempty"`
 }

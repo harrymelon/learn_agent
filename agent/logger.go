@@ -25,7 +25,7 @@ type ConsoleTracer struct {
 	Mode ConsoleTraceMode
 }
 
-func (t ConsoleTracer) SessionStart(session *Session, tools map[string]Tool) {
+func (t ConsoleTracer) SessionStart(session *Session, tools []Tool) {
 	t.record(session, "session_start", "Session 开始", map[string]any{
 		"session_id":    session.ID,
 		"started_at":    session.StartedAt.Format("2006-01-02 15:04:05"),
@@ -34,7 +34,7 @@ func (t ConsoleTracer) SessionStart(session *Session, tools map[string]Tool) {
 	})
 }
 
-func (t ConsoleTracer) LLMRequest(session *Session, step int, llm LLMClient, tools map[string]Tool) {
+func (t ConsoleTracer) LLMRequest(session *Session, step int, llm LLMClient, tools []Tool) {
 	data := map[string]any{
 		"step":          step,
 		"method":        "POST",
@@ -81,12 +81,16 @@ func (t ConsoleTracer) ToolCall(session *Session, step int, call ToolCall) {
 	})
 }
 
-func (t ConsoleTracer) ToolResult(session *Session, step int, call ToolCall, result string) {
+func (t ConsoleTracer) ToolResult(session *Session, step int, call ToolCall, result ToolExecution) {
 	t.record(session, "tool_result", "工具执行完成", map[string]any{
-		"step":         step,
-		"tool_call_id": call.ID,
-		"tool_name":    call.Function.Name,
-		"result":       result,
+		"step":           step,
+		"tool_call_id":   call.ID,
+		"tool_name":      call.Function.Name,
+		"result":         result.Content,
+		"llm_result":     result.LLMContent,
+		"truncated":      result.Truncated,
+		"original_bytes": result.OriginalBytes,
+		"error":          result.Error,
 	})
 }
 
@@ -138,14 +142,15 @@ func (t ConsoleTracer) mode() ConsoleTraceMode {
 
 type NoopTracer struct{}
 
-func (NoopTracer) SessionStart(session *Session, tools map[string]Tool)                        {}
-func (NoopTracer) LLMRequest(session *Session, step int, llm LLMClient, tools map[string]Tool) {}
-func (NoopTracer) LLMResponse(session *Session, step int, message Message)                     {}
-func (NoopTracer) ToolCall(session *Session, step int, call ToolCall)                          {}
-func (NoopTracer) ToolResult(session *Session, step int, call ToolCall, result string)         {}
-func (NoopTracer) FinalAnswer(session *Session, content string)                                {}
-func (NoopTracer) Error(session *Session, step int, err error)                                 {}
-func (NoopTracer) MaxSteps(session *Session, maxSteps int)                                     {}
+func (NoopTracer) SessionStart(session *Session, tools []Tool)                        {}
+func (NoopTracer) LLMRequest(session *Session, step int, llm LLMClient, tools []Tool) {}
+func (NoopTracer) LLMResponse(session *Session, step int, message Message)            {}
+func (NoopTracer) ToolCall(session *Session, step int, call ToolCall)                 {}
+func (NoopTracer) ToolResult(session *Session, step int, call ToolCall, result ToolExecution) {
+}
+func (NoopTracer) FinalAnswer(session *Session, content string) {}
+func (NoopTracer) Error(session *Session, step int, err error)  {}
+func (NoopTracer) MaxSteps(session *Session, maxSteps int)      {}
 
 func printEvent(event TraceEvent) {
 	fmt.Printf("\n[%s] %s | %s\n", event.Time.Format("15:04:05.000"), event.Type, event.Message)
@@ -200,10 +205,10 @@ func printCompactEvent(event TraceEvent) {
 	}
 }
 
-func toolNames(tools map[string]Tool) []string {
+func toolNames(tools []Tool) []string {
 	names := make([]string, 0, len(tools))
-	for name := range tools {
-		names = append(names, name)
+	for _, tool := range tools {
+		names = append(names, tool.Function.Name)
 	}
 	sort.Strings(names)
 	return names

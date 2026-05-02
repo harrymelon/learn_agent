@@ -2,20 +2,26 @@ package cli
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"sync"
 
 	"learn_agent/agent"
 )
 
-const Version = "v0.2.0"
+const Version = "v0.3.0"
 
 type AgentFactory func() *agent.Agent
 
 func Run(factory AgentFactory) error {
 	reader := bufio.NewScanner(os.Stdin)
 	localAgent := factory()
+	state := &interruptState{agent: localAgent}
+	stopInterrupts := handleInterrupts(state)
+	defer stopInterrupts()
 
 	printBanner(localAgent)
 
@@ -40,6 +46,7 @@ func Run(factory AgentFactory) error {
 		case "/new":
 			localAgent.Close()
 			localAgent = factory()
+			state.setAgent(localAgent)
 			clearScreen()
 			fmt.Println("已开启新 session。")
 			printBanner(localAgent)
@@ -50,14 +57,98 @@ func Run(factory AgentFactory) error {
 			continue
 		}
 
-		answer, err := localAgent.RunTurn(input)
+		ctx, cancel := context.WithCancel(context.Background())
+		state.start(cancel)
+		answer, err := localAgent.RunTurn(ctx, input)
+		state.finish()
+		cancel()
+
 		if err != nil {
+			if err == context.Canceled {
+				fmt.Println("已中断当前任务。")
+				continue
+			}
+
 			fmt.Println("Agent 执行失败:", err)
 			continue
 		}
 
 		fmt.Println("\nAgent >")
 		fmt.Println(answer)
+	}
+}
+
+type interruptState struct {
+	mu      sync.Mutex
+	agent   *agent.Agent
+	cancel  context.CancelFunc
+	running bool
+}
+
+func (s *interruptState) setAgent(localAgent *agent.Agent) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.agent = localAgent
+}
+
+func (s *interruptState) start(cancel context.CancelFunc) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.cancel = cancel
+	s.running = true
+}
+
+func (s *interruptState) finish() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	s.cancel = nil
+	s.running = false
+}
+
+func (s *interruptState) interrupt() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.running && s.cancel != nil {
+		s.cancel()
+		return true
+	}
+
+	if s.agent != nil {
+		s.agent.Close()
+	}
+	return false
+}
+
+func handleInterrupts(state *interruptState) func() {
+	interrupts := make(chan os.Signal, 1)
+	signal.Notify(interrupts, os.Interrupt)
+
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case <-interrupts:
+				if state.interrupt() {
+					fmt.Println("\n正在中断当前任务...")
+					continue
+				}
+
+				fmt.Println("\nbye")
+				os.Exit(0)
+
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	return func() {
+		signal.Stop(interrupts)
+		close(done)
 	}
 }
 

@@ -2,6 +2,7 @@ package llm
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -47,7 +48,7 @@ func (c *DeepSeekClient) Endpoint() string {
 	return c.endpoint
 }
 
-func (c *DeepSeekClient) Chat(messages []agent.Message, tools map[string]agent.Tool) (agent.Message, error) {
+func (c *DeepSeekClient) Chat(ctx context.Context, messages []agent.Message, tools []agent.Tool) (agent.Message, error) {
 	apiKey := os.Getenv("DEEPSEEK_API_KEY")
 	if apiKey == "" {
 		return agent.Message{}, fmt.Errorf("缺少环境变量 DEEPSEEK_API_KEY")
@@ -56,13 +57,13 @@ func (c *DeepSeekClient) Chat(messages []agent.Message, tools map[string]agent.T
 	body, err := json.Marshal(deepSeekRequest{
 		Model:    c.model,
 		Messages: messages,
-		Tools:    toolsForLLM(tools),
+		Tools:    tools,
 	})
 	if err != nil {
 		return agent.Message{}, err
 	}
 
-	req, err := http.NewRequest("POST", c.endpoint, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint, bytes.NewReader(body))
 	if err != nil {
 		return agent.Message{}, err
 	}
@@ -96,12 +97,4 @@ func (c *DeepSeekClient) Chat(messages []agent.Message, tools map[string]agent.T
 	}
 
 	return parsed.Choices[0].Message, nil
-}
-
-func toolsForLLM(tools map[string]agent.Tool) []agent.Tool {
-	result := make([]agent.Tool, 0, len(tools))
-	for _, tool := range tools {
-		result = append(result, tool)
-	}
-	return result
 }

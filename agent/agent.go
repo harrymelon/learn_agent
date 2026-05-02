@@ -1,22 +1,23 @@
 package agent
 
 import (
+	"context"
 	"fmt"
 	"time"
 )
 
 type Agent struct {
 	Session  *Session
-	Tools    map[string]Tool
+	Tools    *ToolRegistry
 	LLM      LLMClient
 	Store    SessionStore
 	Tracer   Tracer
 	MaxSteps int
 }
 
-func (a *Agent) RunTurn(prompt string) (string, error) {
+func (a *Agent) RunTurn(ctx context.Context, prompt string) (string, error) {
 	if len(a.Session.Events) == 0 {
-		a.tracer().SessionStart(a.Session, a.Tools)
+		a.tracer().SessionStart(a.Session, a.Tools.ListForLLM())
 	}
 
 	a.appendMessage(Message{
@@ -27,7 +28,7 @@ func (a *Agent) RunTurn(prompt string) (string, error) {
 	defer a.saveSession()
 
 	for step := 1; step <= a.MaxSteps; step++ {
-		answer, done, err := a.runStep(step)
+		answer, done, err := a.runStep(ctx, step)
 		if err != nil {
 			return "", err
 		}
@@ -47,10 +48,11 @@ func (a *Agent) Close() {
 	a.saveSession()
 }
 
-func (a *Agent) runStep(step int) (string, bool, error) {
-	a.tracer().LLMRequest(a.Session, step, a.LLM, a.Tools)
+func (a *Agent) runStep(ctx context.Context, step int) (string, bool, error) {
+	tools := a.Tools.ListForLLM()
+	a.tracer().LLMRequest(a.Session, step, a.LLM, tools)
 
-	assistantMessage, err := a.LLM.Chat(a.Session.Messages, a.Tools)
+	assistantMessage, err := a.LLM.Chat(ctx, a.Session.Messages, tools)
 	if err != nil {
 		a.tracer().Error(a.Session, step, err)
 		return "", false, err
@@ -64,21 +66,21 @@ func (a *Agent) runStep(step int) (string, bool, error) {
 		return assistantMessage.Content, true, nil
 	}
 
-	a.executeToolCalls(step, assistantMessage.ToolCalls)
+	a.executeToolCalls(ctx, step, assistantMessage.ToolCalls)
 	return "", false, nil
 }
 
-func (a *Agent) executeToolCalls(step int, calls []ToolCall) {
+func (a *Agent) executeToolCalls(ctx context.Context, step int, calls []ToolCall) {
 	for _, call := range calls {
 		a.tracer().ToolCall(a.Session, step, call)
 
-		result := executeTool(a.Tools, call)
+		result := a.Tools.Execute(ctx, call)
 
 		a.tracer().ToolResult(a.Session, step, call, result)
 		a.appendMessage(Message{
 			Role:       "tool",
 			ToolCallID: call.ID,
-			Content:    result,
+			Content:    result.LLMContent,
 		})
 	}
 }

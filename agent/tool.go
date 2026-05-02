@@ -1,7 +1,7 @@
 package agent
 
 import (
-	"encoding/json"
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -9,29 +9,11 @@ import (
 	"time"
 )
 
-func executeTool(tools map[string]Tool, call ToolCall) string {
-	toolName := call.Function.Name
-	tool, ok := tools[toolName]
-	if !ok {
-		return fmt.Sprintf("工具不存在: %s", toolName)
+func listFilesTool(ctx context.Context, args map[string]any) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
 	}
 
-	args := map[string]any{}
-	if strings.TrimSpace(call.Function.Arguments) != "" {
-		if err := json.Unmarshal([]byte(call.Function.Arguments), &args); err != nil {
-			return fmt.Sprintf("工具参数解析失败: %v", err)
-		}
-	}
-
-	result, err := tool.Handler(args)
-	if err != nil {
-		return fmt.Sprintf("工具执行失败: %v", err)
-	}
-
-	return result
-}
-
-func listFilesTool(args map[string]any) (string, error) {
 	dirPath := "."
 	if rawPath, ok := args["path"].(string); ok && strings.TrimSpace(rawPath) != "" {
 		dirPath = strings.TrimSpace(rawPath)
@@ -66,7 +48,11 @@ func listFilesTool(args map[string]any) (string, error) {
 	return strings.Join(files, "\n"), nil
 }
 
-func readGoFileTool(args map[string]any) (string, error) {
+func readGoFileTool(ctx context.Context, args map[string]any) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	path, ok := args["path"].(string)
 	if !ok || strings.TrimSpace(path) == "" {
 		return "", fmt.Errorf("缺少 path 参数")
@@ -88,6 +74,10 @@ func readGoFileTool(args map[string]any) (string, error) {
 	return string(content), nil
 }
 
-func currentTimeTool(args map[string]any) (string, error) {
+func currentTimeTool(ctx context.Context, args map[string]any) (string, error) {
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+
 	return time.Now().Format("2006-01-02 15:04:05 MST"), nil
 }

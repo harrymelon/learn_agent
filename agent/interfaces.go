@@ -1,7 +1,9 @@
 package agent
 
+import "context"
+
 type LLMClient interface {
-	Chat(messages []Message, tools map[string]Tool) (Message, error)
+	Chat(ctx context.Context, messages []Message, tools []Tool) (Message, error)
 	ModelName() string
 	Endpoint() string
 }
@@ -11,11 +13,11 @@ type SessionStore interface {
 }
 
 type Tracer interface {
-	SessionStart(session *Session, tools map[string]Tool)
-	LLMRequest(session *Session, step int, llm LLMClient, tools map[string]Tool)
+	SessionStart(session *Session, tools []Tool)
+	LLMRequest(session *Session, step int, llm LLMClient, tools []Tool)
 	LLMResponse(session *Session, step int, message Message)
 	ToolCall(session *Session, step int, call ToolCall)
-	ToolResult(session *Session, step int, call ToolCall, result string)
+	ToolResult(session *Session, step int, call ToolCall, result ToolExecution)
 	FinalAnswer(session *Session, content string)
 	Error(session *Session, step int, err error)
 	MaxSteps(session *Session, maxSteps int)

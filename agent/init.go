@@ -37,10 +37,10 @@ func initMessages() []Message {
 	}
 }
 
-func initTools() map[string]Tool {
-	tools := map[string]Tool{}
+func initTools() *ToolRegistry {
+	registry := NewToolRegistry(DefaultToolResultMaxBytes)
 
-	tools["list_files"] = Tool{
+	mustRegisterTool(registry, Tool{
 		Type: "function",
 		Function: ToolSpec{
 			Name:        "list_files",
@@ -57,9 +57,9 @@ func initTools() map[string]Tool {
 			},
 		},
 		Handler: listFilesTool,
-	}
+	})
 
-	tools["read_go_file"] = Tool{
+	mustRegisterTool(registry, Tool{
 		Type: "function",
 		Function: ToolSpec{
 			Name:        "read_go_file",
@@ -77,9 +77,9 @@ func initTools() map[string]Tool {
 			},
 		},
 		Handler: readGoFileTool,
-	}
+	})
 
-	tools["current_time"] = Tool{
+	mustRegisterTool(registry, Tool{
 		Type: "function",
 		Function: ToolSpec{
 			Name:        "current_time",
@@ -91,7 +91,13 @@ func initTools() map[string]Tool {
 			},
 		},
 		Handler: currentTimeTool,
-	}
+	})
 
-	return tools
+	return registry
+}
+
+func mustRegisterTool(registry *ToolRegistry, tool Tool) {
+	if err := registry.Register(tool); err != nil {
+		panic(err)
+	}
 }
