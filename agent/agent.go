@@ -4,10 +4,12 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"learn_agent/model"
 )
 
 type Agent struct {
-	Session  *Session
+	Session  *model.Session
 	Tools    *ToolRegistry
 	LLM      LLMClient
 	Store    SessionStore
@@ -20,7 +22,7 @@ func (a *Agent) RunTurn(ctx context.Context, prompt string) (string, error) {
 		a.tracer().SessionStart(a.Session, a.Tools.ListForLLM())
 	}
 
-	a.appendMessage(Message{
+	a.appendMessage(model.Message{
 		Role:    "user",
 		Content: prompt,
 	})
@@ -70,14 +72,14 @@ func (a *Agent) runStep(ctx context.Context, step int) (string, bool, error) {
 	return "", false, nil
 }
 
-func (a *Agent) executeToolCalls(ctx context.Context, step int, calls []ToolCall) {
+func (a *Agent) executeToolCalls(ctx context.Context, step int, calls []model.ToolCall) {
 	for _, call := range calls {
 		a.tracer().ToolCall(a.Session, step, call)
 
 		result := a.Tools.Execute(ctx, call)
 
 		a.tracer().ToolResult(a.Session, step, call, result)
-		a.appendMessage(Message{
+		a.appendMessage(model.Message{
 			Role:       "tool",
 			ToolCallID: call.ID,
 			Content:    result.LLMContent,
@@ -85,7 +87,7 @@ func (a *Agent) executeToolCalls(ctx context.Context, step int, calls []ToolCall
 	}
 }
 
-func (a *Agent) appendMessage(message Message) {
+func (a *Agent) appendMessage(message model.Message) {
 	a.Session.Messages = append(a.Session.Messages, message)
 }
 
@@ -96,7 +98,7 @@ func (a *Agent) saveSession() {
 
 	path, err := a.Store.Save(a.Session)
 	if err != nil {
-		fmt.Println("Session 保存失败:", err)
+		fmt.Println("model.Session 保存失败:", err)
 		return
 	}
 
@@ -110,6 +112,6 @@ func (a *Agent) tracer() Tracer {
 	return a.Tracer
 }
 
-func isFinalMessage(message Message) bool {
+func isFinalMessage(message model.Message) bool {
 	return len(message.ToolCalls) == 0
 }

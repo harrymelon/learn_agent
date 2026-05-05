@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"learn_agent/model"
 )
 
 const DefaultToolResultMaxBytes = 20 * 1024
 
 type ToolRegistry struct {
-	tools          map[string]Tool
+	tools          map[string]model.Tool
 	resultMaxBytes int
 }
 
@@ -21,12 +23,12 @@ func NewToolRegistry(resultMaxBytes int) *ToolRegistry {
 	}
 
 	return &ToolRegistry{
-		tools:          map[string]Tool{},
+		tools:          map[string]model.Tool{},
 		resultMaxBytes: resultMaxBytes,
 	}
 }
 
-func (r *ToolRegistry) Register(tool Tool) error {
+func (r *ToolRegistry) Register(tool model.Tool) error {
 	name := strings.TrimSpace(tool.Function.Name)
 	if name == "" {
 		return fmt.Errorf("工具名不能为空")
@@ -44,8 +46,8 @@ func (r *ToolRegistry) Register(tool Tool) error {
 	return nil
 }
 
-func (r *ToolRegistry) ListForLLM() []Tool {
-	tools := make([]Tool, 0, len(r.tools))
+func (r *ToolRegistry) ListForLLM() []model.Tool {
+	tools := make([]model.Tool, 0, len(r.tools))
 	for _, tool := range r.tools {
 		tools = append(tools, tool)
 	}
@@ -57,7 +59,7 @@ func (r *ToolRegistry) ListForLLM() []Tool {
 	return tools
 }
 
-func (r *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolExecution {
+func (r *ToolRegistry) Execute(ctx context.Context, call model.ToolCall) model.ToolExecution {
 	tool, ok := r.tools[call.Function.Name]
 	if !ok {
 		return r.failed(call, fmt.Sprintf("工具不存在: %s", call.Function.Name))
@@ -73,10 +75,10 @@ func (r *ToolRegistry) Execute(ctx context.Context, call ToolCall) ToolExecution
 		return r.failed(call, fmt.Sprintf("工具执行失败: %v", err))
 	}
 
-	return r.success(call, content)
+	return r.success(call, content, tool)
 }
 
-func (r *ToolRegistry) parseArgs(call ToolCall) (map[string]any, *ToolExecution) {
+func (r *ToolRegistry) parseArgs(call model.ToolCall) (map[string]any, *model.ToolExecution) {
 	args := map[string]any{}
 	if strings.TrimSpace(call.Function.Arguments) == "" {
 		return args, nil
@@ -90,8 +92,8 @@ func (r *ToolRegistry) parseArgs(call ToolCall) (map[string]any, *ToolExecution)
 	return args, nil
 }
 
-func (r *ToolRegistry) failed(call ToolCall, message string) ToolExecution {
-	return ToolExecution{
+func (r *ToolRegistry) failed(call model.ToolCall, message string) model.ToolExecution {
+	return model.ToolExecution{
 		ToolName:      call.Function.Name,
 		Arguments:     call.Function.Arguments,
 		Content:       message,
@@ -101,10 +103,10 @@ func (r *ToolRegistry) failed(call ToolCall, message string) ToolExecution {
 	}
 }
 
-func (r *ToolRegistry) success(call ToolCall, content string) ToolExecution {
-	llmContent, truncated := r.limitForLLM(content)
+func (r *ToolRegistry) success(call model.ToolCall, content string, tool model.Tool) model.ToolExecution {
+	llmContent, truncated := r.limitForLLM(content, tool.LLMResultMaxBytes)
 
-	return ToolExecution{
+	return model.ToolExecution{
 		ToolName:      call.Function.Name,
 		Arguments:     call.Function.Arguments,
 		Content:       content,
@@ -114,17 +116,25 @@ func (r *ToolRegistry) success(call ToolCall, content string) ToolExecution {
 	}
 }
 
-func (r *ToolRegistry) limitForLLM(content string) (string, bool) {
+// limitForLLM 决定回填给 LLM 的工具结果上限。
+// override > 0 时按工具自报值；否则回退到 registry 的默认值。
+// registry 的默认是兜底，不应反过来压住工具自己声明的更大上限。
+func (r *ToolRegistry) limitForLLM(content string, override int) (string, bool) {
+	maxBytes := r.resultMaxBytes
+	if override > 0 {
+		maxBytes = override
+	}
+
 	data := []byte(content)
-	if len(data) <= r.resultMaxBytes {
+	if len(data) <= maxBytes {
 		return content, false
 	}
 
-	prefix := string(data[:r.resultMaxBytes])
+	prefix := string(data[:maxBytes])
 	return fmt.Sprintf(
 		"%s\n\n[工具结果已截断，原始长度 %d bytes，仅返回前 %d bytes。完整结果保存在 session events 中。]",
 		prefix,
 		len(data),
-		r.resultMaxBytes,
+		maxBytes,
 	), true
 }

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"learn_agent/model"
 )
 
 const maxEventPreviewLength = 20000
@@ -25,8 +27,8 @@ type ConsoleTracer struct {
 	Mode ConsoleTraceMode
 }
 
-func (t ConsoleTracer) SessionStart(session *Session, tools []Tool) {
-	t.record(session, "session_start", "Session 开始", map[string]any{
+func (t ConsoleTracer) SessionStart(session *model.Session, tools []model.Tool) {
+	t.record(session, "session_start", "model.Session 开始", map[string]any{
 		"session_id":    session.ID,
 		"started_at":    session.StartedAt.Format("2006-01-02 15:04:05"),
 		"message_count": len(session.Messages),
@@ -34,7 +36,7 @@ func (t ConsoleTracer) SessionStart(session *Session, tools []Tool) {
 	})
 }
 
-func (t ConsoleTracer) LLMRequest(session *Session, step int, llm LLMClient, tools []Tool) {
+func (t ConsoleTracer) LLMRequest(session *model.Session, step int, llm LLMClient, tools []model.Tool) {
 	data := map[string]any{
 		"step":          step,
 		"method":        "POST",
@@ -55,7 +57,7 @@ func (t ConsoleTracer) LLMRequest(session *Session, step int, llm LLMClient, too
 	t.record(session, "llm_request", "请求 LLM", data)
 }
 
-func (t ConsoleTracer) LLMResponse(session *Session, step int, message Message) {
+func (t ConsoleTracer) LLMResponse(session *model.Session, step int, message model.Message) {
 	data := map[string]any{
 		"step":            step,
 		"role":            message.Role,
@@ -71,7 +73,7 @@ func (t ConsoleTracer) LLMResponse(session *Session, step int, message Message) 
 	t.record(session, "llm_response", "LLM 返回", data)
 }
 
-func (t ConsoleTracer) ToolCall(session *Session, step int, call ToolCall) {
+func (t ConsoleTracer) ToolCall(session *model.Session, step int, call model.ToolCall) {
 	t.record(session, "tool_call", "开始执行工具", map[string]any{
 		"step":         step,
 		"tool_call_id": call.ID,
@@ -81,7 +83,7 @@ func (t ConsoleTracer) ToolCall(session *Session, step int, call ToolCall) {
 	})
 }
 
-func (t ConsoleTracer) ToolResult(session *Session, step int, call ToolCall, result ToolExecution) {
+func (t ConsoleTracer) ToolResult(session *model.Session, step int, call model.ToolCall, result model.ToolExecution) {
 	t.record(session, "tool_result", "工具执行完成", map[string]any{
 		"step":           step,
 		"tool_call_id":   call.ID,
@@ -94,27 +96,27 @@ func (t ConsoleTracer) ToolResult(session *Session, step int, call ToolCall, res
 	})
 }
 
-func (t ConsoleTracer) FinalAnswer(session *Session, content string) {
+func (t ConsoleTracer) FinalAnswer(session *model.Session, content string) {
 	t.record(session, "final_answer", "生成最终回答", map[string]any{
 		"content": content,
 	})
 }
 
-func (t ConsoleTracer) Error(session *Session, step int, err error) {
+func (t ConsoleTracer) Error(session *model.Session, step int, err error) {
 	t.record(session, "error", "LLM 调用失败", map[string]any{
 		"step":  step,
 		"error": err.Error(),
 	})
 }
 
-func (t ConsoleTracer) MaxSteps(session *Session, maxSteps int) {
+func (t ConsoleTracer) MaxSteps(session *model.Session, maxSteps int) {
 	t.record(session, "max_steps", "达到最大循环次数，Agent 没有生成最终回答", map[string]any{
 		"max_steps": maxSteps,
 	})
 }
 
-func (t ConsoleTracer) record(session *Session, eventType string, message string, data any) {
-	event := TraceEvent{
+func (t ConsoleTracer) record(session *model.Session, eventType string, message string, data any) {
+	event := model.TraceEvent{
 		Time:    time.Now(),
 		Type:    eventType,
 		Message: message,
@@ -142,17 +144,17 @@ func (t ConsoleTracer) mode() ConsoleTraceMode {
 
 type NoopTracer struct{}
 
-func (NoopTracer) SessionStart(session *Session, tools []Tool)                        {}
-func (NoopTracer) LLMRequest(session *Session, step int, llm LLMClient, tools []Tool) {}
-func (NoopTracer) LLMResponse(session *Session, step int, message Message)            {}
-func (NoopTracer) ToolCall(session *Session, step int, call ToolCall)                 {}
-func (NoopTracer) ToolResult(session *Session, step int, call ToolCall, result ToolExecution) {
+func (NoopTracer) SessionStart(session *model.Session, tools []model.Tool)                        {}
+func (NoopTracer) LLMRequest(session *model.Session, step int, llm LLMClient, tools []model.Tool) {}
+func (NoopTracer) LLMResponse(session *model.Session, step int, message model.Message)            {}
+func (NoopTracer) ToolCall(session *model.Session, step int, call model.ToolCall)                 {}
+func (NoopTracer) ToolResult(session *model.Session, step int, call model.ToolCall, result model.ToolExecution) {
 }
-func (NoopTracer) FinalAnswer(session *Session, content string) {}
-func (NoopTracer) Error(session *Session, step int, err error)  {}
-func (NoopTracer) MaxSteps(session *Session, maxSteps int)      {}
+func (NoopTracer) FinalAnswer(session *model.Session, content string) {}
+func (NoopTracer) Error(session *model.Session, step int, err error)  {}
+func (NoopTracer) MaxSteps(session *model.Session, maxSteps int)      {}
 
-func printEvent(event TraceEvent) {
+func printEvent(event model.TraceEvent) {
 	fmt.Printf("\n[%s] %s | %s\n", event.Time.Format("15:04:05.000"), event.Type, event.Message)
 
 	if event.Data == nil {
@@ -168,7 +170,7 @@ func printEvent(event TraceEvent) {
 	fmt.Println(truncateEventText(string(data)))
 }
 
-func printCompactEvent(event TraceEvent) {
+func printCompactEvent(event model.TraceEvent) {
 	switch event.Type {
 	case "session_start":
 		fmt.Println("session:", compactString(event, "session_id"))
@@ -205,7 +207,7 @@ func printCompactEvent(event TraceEvent) {
 	}
 }
 
-func toolNames(tools []Tool) []string {
+func toolNames(tools []model.Tool) []string {
 	names := make([]string, 0, len(tools))
 	for _, tool := range tools {
 		names = append(names, tool.Function.Name)
@@ -214,7 +216,7 @@ func toolNames(tools []Tool) []string {
 	return names
 }
 
-func summarizeToolCalls(calls []ToolCall) []map[string]string {
+func summarizeToolCalls(calls []model.ToolCall) []map[string]string {
 	result := make([]map[string]string, 0, len(calls))
 	for _, call := range calls {
 		result = append(result, map[string]string{
@@ -227,7 +229,7 @@ func summarizeToolCalls(calls []ToolCall) []map[string]string {
 	return result
 }
 
-func summarizeMessages(messages []Message) []map[string]any {
+func summarizeMessages(messages []model.Message) []map[string]any {
 	result := make([]map[string]any, 0, len(messages))
 	for index, message := range messages {
 		result = append(result, map[string]any{
@@ -242,7 +244,7 @@ func summarizeMessages(messages []Message) []map[string]any {
 	return result
 }
 
-func compactString(event TraceEvent, key string) string {
+func compactString(event model.TraceEvent, key string) string {
 	data, ok := event.Data.(map[string]any)
 	if !ok {
 		return ""
@@ -256,7 +258,7 @@ func compactString(event TraceEvent, key string) string {
 	return fmt.Sprint(value)
 }
 
-func compactInt(event TraceEvent, key string) int {
+func compactInt(event model.TraceEvent, key string) int {
 	data, ok := event.Data.(map[string]any)
 	if !ok {
 		return 0

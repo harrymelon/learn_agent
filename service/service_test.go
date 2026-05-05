@@ -7,12 +7,13 @@ import (
 	"time"
 
 	"learn_agent/agent"
+	"learn_agent/model"
 )
 
 type fakeLLMClient struct{}
 
-func (fakeLLMClient) Chat(ctx context.Context, messages []agent.Message, tools []agent.Tool) (agent.Message, error) {
-	return agent.Message{
+func (fakeLLMClient) Chat(ctx context.Context, messages []model.Message, tools []model.Tool) (model.Message, error) {
+	return model.Message{
 		Role:    "assistant",
 		Content: "ok",
 	}, nil

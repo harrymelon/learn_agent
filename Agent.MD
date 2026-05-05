@@ -1,6 +1,93 @@
 # 本地 Agent
 
-这是一个用于学习 Agent runtime 的本地 Go 项目。当前版本是 `v0.3.0`，支持 CLI REPL、多轮对话、DeepSeek 工具调用、本地工具执行、TraceEvent 记录、Session 持久化、工具结果截断兜底和 Ctrl+C 中断当前任务。
+这是一个用于学习 Agent runtime 的本地 Go 项目。当前版本是 `v0.4.0`，支持 CLI REPL、多轮对话、DeepSeek 工具调用、本地工具执行、HTTP API、TraceEvent 记录、Session 持久化、工具结果截断兜底和 Ctrl+C 中断当前任务。
+
+## 开发协作规则
+
+- 代码改动先小步推进，每一步尽量只覆盖一个明确目标。
+- 关键代码改动先给 `git diff` 供 review，不直接大段裸贴完整文件。
+- 关键逻辑需要中文注释，尤其是 Agent loop、Tool handler、外部 API 调用和 session 生命周期。
+- 文档记录在 `Agent.MD`，避免再拆出重复的 `Agents.MD`。
+
+## v0.5.0 目标
+
+v0.5.0 增加一个通用 HTTP Tool Adapter，并用它注册外部 RAG 搜索工具：`search_interview_notes`。
+
+目标：
+
+- 用户询问某类知识、面试准备、真实题目或学习路径时，LLM 可以选择调用该工具。
+- LLM 根据用户诉求和工具描述生成 `query` 和 `keywords`，Go 代码不负责生成关键词。
+- Tool Adapter 根据配置请求外部 RAG API，拿回 `chunks` 和 `doc_map`。
+- Agent 基于真实片段整理学习文档、相关问题、来源链接和知识框架。
+
+边界：
+
+- 本项目不负责拉取面经、切 chunk、建立 BM25 或 embedding 索引。
+- RAG 建库和检索排序由外部服务负责。
+- 本项目只把 RAG search API 通过通用 HTTP Tool Adapter 暴露给 Agent。
+- 第一版不做完整配置文件加载，先在 Go 代码里用结构体声明 HTTP tool 配置。
+- API 字段暂时保持宽松，等另一个 RAG 项目稳定后再收紧类型。
+
+设计原则：
+
+- `ToolSpec` 继续给 LLM 看，负责 name、description、parameters。
+- `HTTPToolConfig` 给 Go 执行器看，负责 method、url、timeout、headers、结果裁剪。
+- 通用 HTTP handler 负责把 LLM 传入的参数透传给外部 API，不为每个 API 手写 request/response 结构体。
+- 业务差异主要放在工具描述、参数 schema、URL 和结果格式说明里。
+- 如果某个外部 API 后续需要特殊鉴权或特殊结果抽取，再为它增加少量 adapter 选项，而不是复制一套 tool handler。
+
+RAG API 请求暂定：
+
+```json
+{
+  "query": "Agent 项目怎么面试表达",
+  "keywords": ["Agent", "RAG", "ToolRegistry"],
+  "top_k": 8
+}
+```
+
+RAG API 响应暂定：
+
+```json
+{
+  "chunks": [
+    {
+      "doc_id": "doc-1",
+      "chunk_index": 3,
+      "content": "面经片段"
+    }
+  ],
+  "doc_map": {
+    "doc-1": {
+      "title": "面经标题",
+      "link": "https://example.com",
+      "published_at": "2025-01-01"
+    }
+  }
+}
+```
+
+Tool 侧职责：
+
+- 校验 `query`。
+- `keywords` 允许为空，由 LLM 尽量生成。
+- `top_k` 默认 8，最大 20。
+- 请求外部 RAG API 时设置 timeout。
+- 返回给 LLM 的内容要裁剪，避免一次检索撑爆上下文。
+
+当前实现计划：
+
+- `agent/http_tool.go` 提供通用 HTTP Tool Adapter。
+- `agent/rag_tool_config.go` 用配置声明 `search_interview_notes`。
+- `agent/init.go` 注册该工具。
+- 等真实 RAG API 或 mock service 可跑后，走一次 smoke test。
+
+```text
+用户问题
+  -> LLM 生成 search_interview_notes 参数
+  -> 通用 HTTP Tool Adapter 调 RAG API
+  -> session JSON 中能看到 tool_call / tool_result
+```
 
 ## 运行方式
 

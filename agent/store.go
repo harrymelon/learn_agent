@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"learn_agent/model"
 )
 
 type FileSessionStore struct {
 	Dir string
 }
 
-func (s FileSessionStore) Save(session *Session) (string, error) {
+func (s FileSessionStore) Save(session *model.Session) (string, error) {
 	dir := s.Dir
 	if dir == "" {
 		dir = "data"

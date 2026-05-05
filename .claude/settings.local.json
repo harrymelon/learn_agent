@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(GOCACHE=/tmp/learn_agent_go_cache go build *)",
+      "Bash(GOCACHE=/tmp/learn_agent_go_cache go test ./service ./server)",
+      "Bash(git -C /Users/xukangcheng/projects/agent/learn_agent diff --stat agent/ skills/)",
+      "Bash(git -C /Users/xukangcheng/projects/agent/learn_agent status --short agent/ skills/)",
+      "Bash(git *)",
+      "Bash(GOCACHE=/tmp/learn_agent_go_cache go vet ./...)",
+      "Bash(GOCACHE=/tmp/learn_agent_go_cache go test ./service ./server ./agent)"
+    ]
+  }
+}

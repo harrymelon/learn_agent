@@ -1,4 +1,4 @@
-package agent
+package model
 
 import (
 	"context"
@@ -26,6 +26,9 @@ type Tool struct {
 	Type     string      `json:"type"`
 	Function ToolSpec    `json:"function"`
 	Handler  ToolHandler `json:"-"`
+	// LLMResultMaxBytes 用于覆盖 ToolRegistry 的默认 result 截断阈值。
+	// 0 表示走 registry 默认；非 0 表示该工具自报上限（registry 默认是兜底，不是上限）。
+	LLMResultMaxBytes int `json:"-"`
 }
 
 type ToolHandler func(ctx context.Context, args map[string]any) (string, error)
