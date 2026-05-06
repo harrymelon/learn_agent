@@ -31,8 +31,9 @@ const (
 	interviewLLMResultBytes = 64 * 1024
 	interviewOutputDir      = "data"
 	// 给 LLM 看的题目正文 rune 上限。原文超长（往往是 chunk 没切干净混入元信息）会被截断加省略号。
-	// raw 文件仍保留原文，只是 LLM 视图做防御性截断，避免极端长题撑爆 token / 拖慢分类。
-	interviewLLMQuestionRuneLimit = 200
+	// raw 文件仍保留原文，assemble 写最终 MD 时用原文；这里 cap 仅作用于 LLM 分类视图。
+	// 80 char 已足够 LLM 识别题目主题做分类，超过就是为了"读完整题"，不是分类需要。
+	interviewLLMQuestionRuneLimit = 80
 	// 迭代检索硬上限。LLM 在 Skill 里被指示 3 轮内收敛；代码 enforce 防失控。
 	interviewMaxRounds = 3
 )
@@ -622,18 +623,20 @@ func buildFetchSummary(raw interviewRaw, rawPath string, current fetchRound, nQu
 			NNewQuestions:     current.NNewQuestions,
 			CandidateKeywords: current.CandidateKeywords,
 		},
-		AllRounds: allRounds,
 	}
 
 	if current.Round == 1 {
 		out.Mode = "first_round"
 		out.Questions = allViews
+		// 仅 round 1 全量给一次审计轨迹（其实只有 round 1 自己），后续轮 LLM 可从对话历史重建。
+		out.AllRounds = allRounds
 		out.NextStep = nextStepHintFirstRound(current)
 	} else {
 		out.Mode = "delta_round"
 		if nQuestionsBefore < len(allViews) {
 			out.NewQuestions = allViews[nQuestionsBefore:]
 		}
+		// 不再下发 AllRounds：round 2/3 的轨迹历史里已经有 round 1 / round 1+2 的旧响应，重复发等于浪费 input token。
 		out.NextStep = nextStepHintLaterRound(current)
 	}
 
@@ -859,11 +862,14 @@ func renderOtherMarkdown(raw *interviewRaw, leftover []interviewQuestion, stats 
 
 func writeQuestionList(b *strings.Builder, entries []interviewQuestion) {
 	for _, e := range entries {
-		if strings.TrimSpace(e.SourceURL) == "" {
-			fmt.Fprintf(b, "- %s\n", e.Text)
-			continue
-		}
-		fmt.Fprintf(b, "- %s [来源](%s)\n", e.Text, e.SourceURL)
+		fmt.Fprintf(b, "- %s\n", e.Text)
+		// 暂时不输出来源链接（每条都带 [来源](url) 视觉嘈杂）。
+		// raw JSON 中 SourceURL 仍保留，需要时打开下面这段即可。
+		// if strings.TrimSpace(e.SourceURL) == "" {
+		// 	fmt.Fprintf(b, "- %s\n", e.Text)
+		// 	continue
+		// }
+		// fmt.Fprintf(b, "- %s [来源](%s)\n", e.Text, e.SourceURL)
 	}
 	b.WriteString("\n")
 }

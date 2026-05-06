@@ -71,7 +71,7 @@ func (c *DeepSeekClient) Chat(ctx context.Context, messages []model.Message, too
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
 
-	client := &http.Client{Timeout: 180 * time.Second}
+	client := &http.Client{Timeout: 300 * time.Second}
 	resp, err := client.Do(req)
 	if err != nil {
 		return model.Message{}, err
