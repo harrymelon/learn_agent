@@ -10,6 +10,7 @@ func (s *Server) Router() http.Handler {
 	mux.HandleFunc("POST /session/new", s.handleNewSession)
 	mux.HandleFunc("POST /session/close", s.handleCloseSession)
 	mux.HandleFunc("POST /chat", s.handleChat)
+	mux.HandleFunc("GET /jobs/", s.handleJobs)
 
 	return mux
 }

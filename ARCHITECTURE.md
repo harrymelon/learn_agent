@@ -1,7 +1,7 @@
 # learn_agent Architecture
 
 Go 写的本地 Agent runtime，不依赖 LangChain / AutoGen / LangGraph。
-当前 v0.5.0：Skill 系统、迭代检索（max 3 rounds）、两阶段 MD 生成、per-tool 截断阈值、model 独立包、通用 HTTP Tool Adapter。
+当前 v0.6.0：Skill、异步 Job、面经 workflow、迭代检索（max 3 rounds）、两阶段 MD 生成、per-tool 截断阈值、model 独立包、内部 HTTP Tool Adapter、DeepSeek SSE 流式适配。
 
 ## 包结构
 
@@ -18,12 +18,14 @@ learn_agent/
 │   ├── interfaces.go        LLMClient / SessionStore / Tracer
 │   ├── store.go             FileSessionStore
 │   ├── logger.go            ConsoleTracer
-│   ├── tool.go              builtin handler：list_files / read_go_file / current_time
-│   ├── http_tool.go         通用 HTTP Tool Adapter（已保留，当前未注册）
-│   └── interview_notes.go   fetch_interview_notes + assemble_interview_notes
-├── tools/                   预留：未来把 agent/*tool*.go 移过来做物理隔离
+├── tools/
+│   ├── builtin/             list_files / read_go_file / current_time
+│   ├── interview/           start_interview_notes_job + fetch_interview_notes + assemble_interview_notes
+│   └── jobs/                get_job_status / cancel_job
+├── job/                     异步 job manager / progress events / checkpoint JSON
+├── tools/util/httpadapter/  构造 HTTP-backed tool 的工具侧 util，非直接注册工具
 ├── skills/interview_notes/SKILL.md   面经题集生成的工作流约束
-├── llm/deepseek.go          DeepSeek 适配（300s client timeout）
+├── llm/                     DeepSeek 适配 + SSE reader + stream accumulator
 ├── service/                 AgentService：CLI/HTTP 共用 session 生命周期
 ├── server/                  HTTP router / handler
 ├── cli/                     REPL
@@ -161,12 +163,14 @@ LLM 长输出在非 streaming 模式下会撞 DeepSeek 服务端 240s 上限。�
 | v0.3.0 | ToolRegistry / ToolExecution / 20KB 兜底 / context.Context / Ctrl+C |
 | v0.4.0 | AgentService + HTTP API + idle cleanup |
 | v0.5.0 | 通用 HTTP Tool Adapter、外部 RAG 工具、Skill 加载、迭代检索（3 轮收敛）、两阶段 MD 生成（fetch + assemble）、per-tool LLMResultMaxBytes、model 独立包 |
+| v0.5.1 | 工具实现移出 agent 包、HTTP adapter 下沉为工具侧 util、DeepSeek SSE 流式读取与 EOF 兼容 |
+| v0.6.0 | 异步 JobManager、面经 workflow tool、CLI job progress、HTTP job status/SSE events、LLM stream parser 拆分 |
 
 ## 边界
 
 - 学习项目，不接生产流量
 - 单机运行，不做分布式 / 多 worker
-- 暂不做 streaming SSE / WebSocket（长输出会撞 server 240s 上限，待解，见 Problems.MD）
+- Chat API 暂不做 streaming；Job 进度支持 HTTP SSE events
 - 不做多 Agent / Memory 子系统
 - LLM 只接 DeepSeek
 

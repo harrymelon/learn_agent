@@ -11,9 +11,30 @@
 - 主文档 `data/notes-{ts}.md`：分类好的题目簇
 - 其它文档 `data/notes-{ts}-other.md`：未被分类的题，便于人工补漏
 
-## 工作流（迭代检索 + 一次组装）
+## 默认工作流（异步 Job）
 
-本 Skill 走 **多轮检索 + 一次组装**。每轮 fetch 之后基于真实返回数据决定是否扩词，避免一次性脑补 keywords 漏召回。
+用户要求“生成/整理某主题面经、面试题集、长文档”时，优先调 `start_interview_notes_job`：
+
+- `topic`：用户主题
+- `query`：完整语义检索串
+- `keywords`：3-8 个核心技术词
+- `top_k`：默认 20
+
+该工具会立即返回 `job_id`。后台 workflow 会自行完成多轮检索、是否继续搜索判断、批量分类、Markdown 渲染和文件写入。
+
+最终回答只需要告诉用户：
+
+- 任务已启动
+- `job_id`
+- CLI 会继续打印进度；HTTP 可查 `/jobs/{job_id}` 或 `/jobs/{job_id}/events`
+
+不要在同一轮里继续调用 `fetch_interview_notes` / `assemble_interview_notes`。
+
+用户后续询问任务结果时，调用 `get_job_status`。用户明确要求取消任务时，调用 `cancel_job`。
+
+## 手动工作流（迭代检索 + 一次组装）
+
+仅当异步 job 工具不可用，或用户明确要求手动调试 fetch/assemble 时，才走本流程。每轮 fetch 之后基于真实返回数据决定是否扩词，避免一次性脑补 keywords 漏召回。
 
 ### 第一轮 fetch
 
@@ -101,7 +122,7 @@
 
 ## 其它约束
 
-- 不调用 list_files / read_go_file 等无关工具，本 Skill 闭环只用 fetch + assemble
+- 不调用 list_files / read_go_file 等无关工具。默认闭环只用 start_interview_notes_job；手动调试才用 fetch + assemble
 - 不出现 emoji / 鸡汤 / 阶段计划
 - 题目原文不改写
 - 自检 `n_unknown_ids=0`、`n_other / n_total < 30%`

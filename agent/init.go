@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"learn_agent/model"
+	"learn_agent/tools/builtin"
+	"learn_agent/tools/interview"
 )
 
 const (
@@ -20,12 +22,12 @@ var sessionIDGenerator = struct {
 	seq    int
 }{}
 
-func NewDefaultAgent(llm LLMClient) *Agent {
+func NewDefaultAgent(llm LLMClient, extraTools ...model.Tool) *Agent {
 	messages := initMessages()
 
 	return &Agent{
 		Session:  newSession(messages),
-		Tools:    initTools(),
+		Tools:    initTools(extraTools...),
 		LLM:      llm,
 		Store:    FileSessionStore{Dir: "data"},
 		Tracer:   ConsoleTracer{Mode: ConsoleTraceCompact},
@@ -77,69 +79,24 @@ func initMessages() []model.Message {
 	}
 }
 
-func initTools() *ToolRegistry {
+func initTools(extraTools ...model.Tool) *ToolRegistry {
 	registry := NewToolRegistry(DefaultToolResultMaxBytes)
 
-	mustRegisterTool(registry, model.Tool{
-		Type: "function",
-		Function: model.ToolSpec{
-			Name:        "list_files",
-			Description: "查看当前项目目录或指定子目录下有哪些文件。path 不传或传空字符串时表示当前目录。",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{
-						"type":        "string",
-						"description": "要查看的目录相对路径，例如 .、agent、llm。只能是当前项目内的相对路径。",
-					},
-				},
-				"additionalProperties": false,
-			},
-		},
-		Handler: listFilesTool,
-	})
-
-	mustRegisterTool(registry, model.Tool{
-		Type: "function",
-		Function: model.ToolSpec{
-			Name:        "read_go_file",
-			Description: "读取当前目录下指定 Go 文件的内容。只允许读取 .go 文件。",
-			Parameters: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"path": map[string]any{
-						"type":        "string",
-						"description": "Go 文件相对路径，例如 main.go",
-					},
-				},
-				"required":             []string{"path"},
-				"additionalProperties": false,
-			},
-		},
-		Handler: readGoFileTool,
-	})
-
-	mustRegisterTool(registry, model.Tool{
-		Type: "function",
-		Function: model.ToolSpec{
-			Name:        "current_time",
-			Description: "获取当前本地时间。",
-			Parameters: map[string]any{
-				"type":                 "object",
-				"properties":           map[string]any{},
-				"additionalProperties": false,
-			},
-		},
-		Handler: currentTimeTool,
-	})
+	registerTools(registry, builtin.Tools())
 
 	// 旧的 search_interview_notes（agent/rag_tool_config.go）暂时不注册。
 	// 新流程走 fetch_interview_notes -> assemble_interview_notes 两步，避免 LLM 一次性输出长 MD 超时。
 	// 验证完新流程后可删除 agent/rag_tool_config.go 与该工具引用。
-	mustRegisterTool(registry, newFetchInterviewNotesTool())
-	mustRegisterTool(registry, newAssembleInterviewNotesTool())
+	registerTools(registry, interview.Tools())
+	registerTools(registry, extraTools)
 
 	return registry
+}
+
+func registerTools(registry *ToolRegistry, tools []model.Tool) {
+	for _, tool := range tools {
+		mustRegisterTool(registry, tool)
+	}
 }
 
 func mustRegisterTool(registry *ToolRegistry, tool model.Tool) {

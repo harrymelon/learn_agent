@@ -7,7 +7,24 @@
       "Bash(git -C /Users/xukangcheng/projects/agent/learn_agent status --short agent/ skills/)",
       "Bash(git *)",
       "Bash(GOCACHE=/tmp/learn_agent_go_cache go vet ./...)",
-      "Bash(GOCACHE=/tmp/learn_agent_go_cache go test ./service ./server ./agent)"
+      "Bash(GOCACHE=/tmp/learn_agent_go_cache go test ./service ./server ./agent)",
+      "Bash(go build *)",
+      "Bash(command -v claude)",
+      "Bash(npm list *)",
+      "Bash(npm root *)",
+      "Read(//Users/xukangcheng/.nvm/versions/node/v22.14.0/lib/node_modules/@anthropic-ai/claude-code/bin/**)",
+      "Bash(/Users/xukangcheng/.nvm/versions/node/v22.14.0/bin/claude --version)",
+      "Bash(echo \"exit=$?\")",
+      "Bash(xattr -l /Users/xukangcheng/.nvm/versions/node/v22.14.0/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe)",
+      "Bash(codesign -dv /Users/xukangcheng/.nvm/versions/node/v22.14.0/lib/node_modules/@anthropic-ai/claude-code/bin/claude.exe)",
+      "Bash(npm view *)",
+      "Read(//private/tmp/claude-check/**)",
+      "Bash(tar xzf *)",
+      "Bash(file package/bin/*)",
+      "Bash(codesign -dv package/bin/claude.exe)",
+      "Bash(npm pack *)",
+      "Bash(codesign -dv /tmp/claude-check/darwin133/package/claude)",
+      "Bash(npm install *)"
     ]
   }
 }

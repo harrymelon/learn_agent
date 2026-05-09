@@ -1,4 +1,4 @@
-package agent
+package interview
 
 import (
 	"bytes"
@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"learn_agent/job"
 	"learn_agent/model"
 )
 
@@ -36,11 +37,91 @@ const (
 	interviewLLMQuestionRuneLimit = 80
 	// 迭代检索硬上限。LLM 在 Skill 里被指示 3 轮内收敛；代码 enforce 防失控。
 	interviewMaxRounds = 3
+	interviewBatchSize = 40
 )
 
 // ---------------- tool 注册 ----------------
 
-func newFetchInterviewNotesTool() model.Tool {
+type LLMClient interface {
+	Chat(ctx context.Context, messages []model.Message, tools []model.Tool) (model.Message, error)
+	ModelName() string
+	Endpoint() string
+}
+
+func Tools() []model.Tool {
+	return []model.Tool{
+		NewFetchInterviewNotesTool(),
+		NewAssembleInterviewNotesTool(),
+	}
+}
+
+func NewStartInterviewNotesJobTool(manager *job.Manager, llm LLMClient) model.Tool {
+	return model.Tool{
+		Type: "function",
+		Function: model.ToolSpec{
+			Name:        "start_interview_notes_job",
+			Description: "异步生成面经/面试题集 Markdown。适合题目很多、groupings 很长、可能超过单轮 Agent MaxSteps 的长任务。工具立即返回 job_id，后台 workflow 负责多轮检索、判断是否继续搜索、批量分类、渲染 MD。",
+			Parameters: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"topic": map[string]any{
+						"type":        "string",
+						"description": "用户主题，例如 Agent、Java 并发、RAG。",
+					},
+					"query": map[string]any{
+						"type":        "string",
+						"description": "完整语义检索串。",
+					},
+					"keywords": map[string]any{
+						"type":        "array",
+						"items":       map[string]any{"type": "string"},
+						"description": "初始关键词，3-8 个核心词。",
+					},
+					"top_k": map[string]any{
+						"type":        "number",
+						"description": "每轮 RAG 返回 chunk 数，默认 20。",
+					},
+				},
+				"required":             []string{"topic", "query"},
+				"additionalProperties": false,
+			},
+		},
+		Handler: func(ctx context.Context, args map[string]any) (string, error) {
+			if manager == nil {
+				return "", fmt.Errorf("job manager 未配置")
+			}
+			if llm == nil {
+				return "", fmt.Errorf("workflow LLM 未配置")
+			}
+			spec := interviewNotesWorkflowSpec{
+				Topic:    strings.TrimSpace(asString(args, "topic")),
+				Query:    strings.TrimSpace(asString(args, "query")),
+				Keywords: asStringSlice(args, "keywords"),
+				TopK:     asInt(args, "top_k", interviewDefaultTopK),
+			}
+			if spec.Topic == "" {
+				return "", fmt.Errorf("缺少参数: topic")
+			}
+			if spec.Query == "" {
+				return "", fmt.Errorf("缺少参数: query")
+			}
+
+			started := manager.Start(context.Background(), "interview_notes", func(jobCtx context.Context, reporter job.Reporter) (map[string]any, error) {
+				return runInterviewNotesWorkflow(jobCtx, reporter, llm, spec)
+			})
+			out := map[string]any{
+				"job_id":         started.ID,
+				"status":         started.Status,
+				"type":           started.Type,
+				"next_step_hint": "任务已在后台执行。CLI 会打印进度；HTTP 可通过 jobs API 查看状态和结果。",
+			}
+			data, _ := json.MarshalIndent(out, "", "  ")
+			return string(data), nil
+		},
+	}
+}
+
+func NewFetchInterviewNotesTool() model.Tool {
 	return model.Tool{
 		Type: "function",
 		Function: model.ToolSpec{
@@ -80,7 +161,7 @@ func newFetchInterviewNotesTool() model.Tool {
 	}
 }
 
-func newAssembleInterviewNotesTool() model.Tool {
+func NewAssembleInterviewNotesTool() model.Tool {
 	return model.Tool{
 		Type: "function",
 		Function: model.ToolSpec{
@@ -663,6 +744,339 @@ func nextStepHintLaterRound(r fetchRound) string {
 		"若仍有用户原意范围内的新词 → 再调一轮 fetch（previous_raw_path 仍传同一个）。",
 		"若新增题数 < 5 或无相关候选 → 收敛，调 assemble_interview_notes。",
 	}, " ")
+}
+
+// ---------------- async workflow ----------------
+
+type interviewNotesWorkflowSpec struct {
+	Topic    string
+	Query    string
+	Keywords []string
+	TopK     int
+}
+
+type searchDecision struct {
+	ContinueSearch bool     `json:"continue_search"`
+	NextKeywords   []string `json:"next_keywords"`
+	Reason         string   `json:"reason"`
+}
+
+type taxonomyPlan struct {
+	Titles []string `json:"titles"`
+}
+
+func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm LLMClient, spec interviewNotesWorkflowSpec) (map[string]any, error) {
+	rawPath := filepath.Join(interviewOutputDir, fmt.Sprintf("notes-raw-%s.json", time.Now().Format("20060102-150405")))
+	raw := &interviewRaw{Topic: spec.Topic}
+	seenChunks := map[string]struct{}{}
+	seenDocs := map[string]struct{}{}
+	keywords := uniqueStrings(spec.Keywords)
+	if spec.TopK <= 0 {
+		spec.TopK = interviewDefaultTopK
+	}
+
+	for roundIndex := 1; roundIndex <= interviewMaxRounds; roundIndex++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		reporter.Progress("retrieve", fmt.Sprintf("检索第 %d 轮", roundIndex), map[string]any{
+			"round":    roundIndex,
+			"keywords": keywords,
+		})
+
+		nQuestionsBefore := len(raw.Questions)
+		response, err := callRAGSearch(ctx, ragSearchRequest{Query: spec.Query, Keywords: keywords, TopK: spec.TopK})
+		if err != nil {
+			return nil, err
+		}
+		nNewChunks := mergeRAGResults(raw, response, seenChunks, seenDocs, roundIndex)
+		raw.Sections = buildSectionsFromChunks(raw.Chunks, raw.Docs)
+		raw.Questions = flattenAndDedupe(raw.Sections)
+		nNewQuestions := len(raw.Questions) - nQuestionsBefore
+
+		round := fetchRound{
+			Round:             roundIndex,
+			Query:             spec.Query,
+			Keywords:          keywords,
+			TopK:              spec.TopK,
+			NReturned:         len(response.Results),
+			NNewChunks:        nNewChunks,
+			NNewQuestions:     nNewQuestions,
+			CandidateKeywords: filterCandidateKeywords(response.CandidateKeywords, keywords),
+			Timestamp:         time.Now().Format(time.RFC3339),
+		}
+		raw.Rounds = append(raw.Rounds, round)
+		if err := writeInterviewRawTo(rawPath, *raw); err != nil {
+			return nil, err
+		}
+		reporter.Progress("retrieve", fmt.Sprintf("第 %d 轮完成，新增 %d 题", roundIndex, nNewQuestions), map[string]any{
+			"round":             roundIndex,
+			"n_total_questions": len(raw.Questions),
+			"n_new_questions":   nNewQuestions,
+			"raw_path":          rawPath,
+		})
+
+		if roundIndex >= interviewMaxRounds || nNewQuestions < 5 || len(round.CandidateKeywords) == 0 {
+			break
+		}
+		decision, err := judgeSearchDecision(ctx, llm, spec.Topic, keywords, round)
+		if err != nil || !decision.ContinueSearch {
+			break
+		}
+		nextKeywords := uniqueStrings(append(keywords, decision.NextKeywords...))
+		if len(nextKeywords) == len(keywords) {
+			break
+		}
+		keywords = nextKeywords
+	}
+
+	if len(raw.Questions) == 0 {
+		return nil, fmt.Errorf("未检索到可生成面经的题目")
+	}
+
+	reporter.Progress("taxonomy", "规划分类目录", map[string]any{
+		"n_questions": len(raw.Questions),
+	})
+	taxonomy := planTaxonomy(ctx, llm, spec.Topic, raw.Questions)
+	reporter.Progress("classify", "开始批量分类题目", map[string]any{
+		"batch_size": interviewBatchSize,
+		"n_batches":  (len(raw.Questions) + interviewBatchSize - 1) / interviewBatchSize,
+	})
+
+	groupings := []assembleGrouping{}
+	for start := 0; start < len(raw.Questions); start += interviewBatchSize {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		end := start + interviewBatchSize
+		if end > len(raw.Questions) {
+			end = len(raw.Questions)
+		}
+		batch := raw.Questions[start:end]
+		batchGroupings, err := classifyQuestionBatch(ctx, llm, spec.Topic, taxonomy, batch)
+		if err != nil {
+			return nil, err
+		}
+		groupings = mergeGroupings(groupings, batchGroupings)
+		reporter.Progress("classify", fmt.Sprintf("已分类 %d/%d 题", end, len(raw.Questions)), map[string]any{
+			"done":     end,
+			"total":    len(raw.Questions),
+			"n_groups": len(groupings),
+		})
+	}
+
+	intro := writeWorkflowIntro(ctx, llm, spec.Topic, raw, groupings)
+	mainPath, otherPath, stats, err := writeInterviewFinalMarkdown(raw, intro, groupings)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]any{
+		"main_path":      mainPath,
+		"other_path":     otherPath,
+		"raw_path":       rawPath,
+		"topic":          raw.Topic,
+		"n_total":        stats.total,
+		"n_assigned":     stats.assigned,
+		"n_other":        stats.other,
+		"n_groups":       stats.groups,
+		"n_rounds":       len(raw.Rounds),
+		"n_unknown_ids":  stats.unknownIDs,
+		"llm_model":      llm.ModelName(),
+		"workflow_kind":  "interview_notes",
+		"workflow_stage": "done",
+	}, nil
+}
+
+func judgeSearchDecision(ctx context.Context, llm LLMClient, topic string, keywords []string, round fetchRound) (searchDecision, error) {
+	candidates, _ := json.Marshal(round.CandidateKeywords)
+	messages := []model.Message{
+		{Role: "system", Content: "你只输出 JSON，不输出解释。判断候选扩词是否仍在用户主题范围内。"},
+		{Role: "user", Content: fmt.Sprintf("主题: %s\n当前关键词: %s\n候选扩词: %s\n新增题数: %d\n请输出 JSON: {\"continue_search\":bool,\"next_keywords\":[\"...\"],\"reason\":\"...\"}", topic, strings.Join(keywords, ","), string(candidates), round.NNewQuestions)},
+	}
+	message, err := llm.Chat(ctx, messages, nil)
+	if err != nil {
+		return searchDecision{}, err
+	}
+	var decision searchDecision
+	if err := unmarshalJSONFromText(message.Content, &decision); err != nil {
+		return searchDecision{}, err
+	}
+	decision.NextKeywords = uniqueStrings(decision.NextKeywords)
+	return decision, nil
+}
+
+func planTaxonomy(ctx context.Context, llm LLMClient, topic string, questions []interviewQuestion) []string {
+	sample := questions
+	if len(sample) > 40 {
+		sample = sample[:40]
+	}
+	messages := []model.Message{
+		{Role: "system", Content: "你只输出 JSON，不输出解释。为面经题集规划 6-10 个具体知识点分类标题。"},
+		{Role: "user", Content: fmt.Sprintf("主题: %s\n题目样本:\n%s\n输出 JSON: {\"titles\":[\"分类标题\"]}", topic, renderQuestionIndex(sample))},
+	}
+	message, err := llm.Chat(ctx, messages, nil)
+	if err != nil {
+		return defaultTaxonomy(topic)
+	}
+	var plan taxonomyPlan
+	if err := unmarshalJSONFromText(message.Content, &plan); err != nil || len(plan.Titles) == 0 {
+		return defaultTaxonomy(topic)
+	}
+	return uniqueStrings(plan.Titles)
+}
+
+func classifyQuestionBatch(ctx context.Context, llm LLMClient, topic string, taxonomy []string, questions []interviewQuestion) ([]assembleGrouping, error) {
+	messages := []model.Message{
+		{Role: "system", Content: "你只输出 JSON，不输出解释。把每个 question_id 分到最合适的分类标题；无法判断的不要输出，代码会放入其它。"},
+		{Role: "user", Content: fmt.Sprintf("主题: %s\n可用分类:\n%s\n待分类题目:\n%s\n输出 JSON 数组: [{\"title\":\"分类标题\",\"question_ids\":[\"q1\"]}]", topic, strings.Join(taxonomy, "\n"), renderQuestionIndex(questions))},
+	}
+	message, err := llm.Chat(ctx, messages, nil)
+	if err != nil {
+		return nil, err
+	}
+	var groupings []assembleGrouping
+	if err := unmarshalJSONFromText(message.Content, &groupings); err != nil {
+		return nil, err
+	}
+	return groupings, nil
+}
+
+func writeWorkflowIntro(ctx context.Context, llm LLMClient, topic string, raw *interviewRaw, groupings []assembleGrouping) string {
+	messages := []model.Message{
+		{Role: "system", Content: "输出 5-8 句中文引言，工程化语气，不要 emoji，不要标题。"},
+		{Role: "user", Content: fmt.Sprintf("主题: %s\n题目数: %d\n分组数: %d\n请写面经题集开篇引言。", topic, len(raw.Questions), len(groupings))},
+	}
+	message, err := llm.Chat(ctx, messages, nil)
+	if err != nil || strings.TrimSpace(message.Content) == "" {
+		return fmt.Sprintf("本文档围绕 %s 相关面试题进行整理，按知识点聚合题目，便于按模块复习和查漏补缺。题目来源于检索到的面经片段，保留原始问法，分类结果用于辅助建立复习路径。", topic)
+	}
+	return strings.TrimSpace(message.Content)
+}
+
+func renderQuestionIndex(questions []interviewQuestion) string {
+	lines := make([]string, 0, len(questions))
+	for _, q := range questions {
+		lines = append(lines, fmt.Sprintf("- %s: %s", q.ID, capRunes(q.Text, interviewLLMQuestionRuneLimit)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func defaultTaxonomy(topic string) []string {
+	return []string{
+		topic + " 基础概念",
+		topic + " 架构设计",
+		topic + " 工程实现",
+		topic + " 工具调用",
+		topic + " RAG 与记忆",
+		topic + " 生产问题",
+		topic + " 评估与优化",
+	}
+}
+
+func mergeGroupings(existing []assembleGrouping, next []assembleGrouping) []assembleGrouping {
+	indexByTitle := map[string]int{}
+	seenByTitle := map[string]map[string]struct{}{}
+	out := make([]assembleGrouping, 0, len(existing)+len(next))
+
+	for _, group := range existing {
+		title := strings.TrimSpace(group.Title)
+		if title == "" {
+			continue
+		}
+		key := strings.ToLower(title)
+		indexByTitle[key] = len(out)
+		seenByTitle[key] = map[string]struct{}{}
+		clean := assembleGrouping{Title: title}
+		for _, id := range group.QuestionIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			seenByTitle[key][id] = struct{}{}
+			clean.QuestionIDs = append(clean.QuestionIDs, id)
+		}
+		out = append(out, clean)
+	}
+
+	for _, group := range next {
+		title := strings.TrimSpace(group.Title)
+		if title == "" {
+			continue
+		}
+		key := strings.ToLower(title)
+		idx, ok := indexByTitle[key]
+		if !ok {
+			indexByTitle[key] = len(out)
+			seenByTitle[key] = map[string]struct{}{}
+			out = append(out, assembleGrouping{Title: title})
+			idx = len(out) - 1
+		}
+		for _, id := range group.QuestionIDs {
+			id = strings.TrimSpace(id)
+			if id == "" {
+				continue
+			}
+			if _, exists := seenByTitle[key][id]; exists {
+				continue
+			}
+			seenByTitle[key][id] = struct{}{}
+			out[idx].QuestionIDs = append(out[idx].QuestionIDs, id)
+		}
+	}
+	return out
+}
+
+func uniqueStrings(values []string) []string {
+	seen := map[string]struct{}{}
+	out := []string{}
+	for _, value := range values {
+		value = strings.TrimSpace(value)
+		if value == "" {
+			continue
+		}
+		key := strings.ToLower(value)
+		if _, ok := seen[key]; ok {
+			continue
+		}
+		seen[key] = struct{}{}
+		out = append(out, value)
+	}
+	return out
+}
+
+func unmarshalJSONFromText(text string, target any) error {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "```") {
+		text = strings.TrimPrefix(text, "```json")
+		text = strings.TrimPrefix(text, "```")
+		text = strings.TrimSuffix(text, "```")
+		text = strings.TrimSpace(text)
+	}
+	if err := json.Unmarshal([]byte(text), target); err == nil {
+		return nil
+	}
+	startObj := strings.Index(text, "{")
+	startArr := strings.Index(text, "[")
+	start := -1
+	if startObj >= 0 && startArr >= 0 {
+		start = min(startObj, startArr)
+	} else if startObj >= 0 {
+		start = startObj
+	} else {
+		start = startArr
+	}
+	if start < 0 {
+		return fmt.Errorf("未找到 JSON 内容")
+	}
+	end := strings.LastIndex(text, "}")
+	if startArr == start {
+		end = strings.LastIndex(text, "]")
+	}
+	if end < start {
+		return fmt.Errorf("JSON 内容不完整")
+	}
+	return json.Unmarshal([]byte(text[start:end+1]), target)
 }
 
 // ---------------- assemble ----------------

@@ -25,12 +25,7 @@ type deepSeekRequest struct {
 	Model    string          `json:"model"`
 	Messages []model.Message `json:"messages"`
 	Tools    []model.Tool    `json:"tools,omitempty"`
-}
-
-type deepSeekResponse struct {
-	Choices []struct {
-		Message model.Message `json:"message"`
-	} `json:"choices"`
+	Stream   bool            `json:"stream"`
 }
 
 func NewDeepSeekClient() *DeepSeekClient {
@@ -58,6 +53,7 @@ func (c *DeepSeekClient) Chat(ctx context.Context, messages []model.Message, too
 		Model:    c.model,
 		Messages: messages,
 		Tools:    tools,
+		Stream:   true,
 	})
 	if err != nil {
 		return model.Message{}, err
@@ -70,6 +66,7 @@ func (c *DeepSeekClient) Chat(ctx context.Context, messages []model.Message, too
 
 	req.Header.Set("Authorization", "Bearer "+apiKey)
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
 
 	client := &http.Client{Timeout: 300 * time.Second}
 	resp, err := client.Do(req)
@@ -78,23 +75,10 @@ func (c *DeepSeekClient) Chat(ctx context.Context, messages []model.Message, too
 	}
 	defer resp.Body.Close()
 
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return model.Message{}, err
-	}
-
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
 		return model.Message{}, fmt.Errorf("DeepSeek 请求失败，状态码: %d，响应: %s", resp.StatusCode, string(respBody))
 	}
 
-	var parsed deepSeekResponse
-	if err := json.Unmarshal(respBody, &parsed); err != nil {
-		return model.Message{}, err
-	}
-
-	if len(parsed.Choices) == 0 {
-		return model.Message{}, fmt.Errorf("DeepSeek 没有返回 choices")
-	}
-
-	return parsed.Choices[0].Message, nil
+	return readDeepSeekStream(resp.Body)
 }

@@ -1,4 +1,4 @@
-package agent
+package builtin
 
 import (
 	"context"
@@ -7,7 +7,64 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"learn_agent/model"
 )
+
+func Tools() []model.Tool {
+	return []model.Tool{
+		{
+			Type: "function",
+			Function: model.ToolSpec{
+				Name:        "list_files",
+				Description: "查看当前项目目录或指定子目录下有哪些文件。path 不传或传空字符串时表示当前目录。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "要查看的目录相对路径，例如 .、agent、llm。只能是当前项目内的相对路径。",
+						},
+					},
+					"additionalProperties": false,
+				},
+			},
+			Handler: listFilesTool,
+		},
+		{
+			Type: "function",
+			Function: model.ToolSpec{
+				Name:        "read_go_file",
+				Description: "读取当前目录下指定 Go 文件的内容。只允许读取 .go 文件。",
+				Parameters: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"path": map[string]any{
+							"type":        "string",
+							"description": "Go 文件相对路径，例如 main.go",
+						},
+					},
+					"required":             []string{"path"},
+					"additionalProperties": false,
+				},
+			},
+			Handler: readGoFileTool,
+		},
+		{
+			Type: "function",
+			Function: model.ToolSpec{
+				Name:        "current_time",
+				Description: "获取当前本地时间。",
+				Parameters: map[string]any{
+					"type":                 "object",
+					"properties":           map[string]any{},
+					"additionalProperties": false,
+				},
+			},
+			Handler: currentTimeTool,
+		},
+	}
+}
 
 func listFilesTool(ctx context.Context, args map[string]any) (string, error) {
 	if err := ctx.Err(); err != nil {

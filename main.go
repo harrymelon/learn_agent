@@ -7,9 +7,13 @@ import (
 
 	"learn_agent/agent"
 	"learn_agent/cli"
+	"learn_agent/job"
 	"learn_agent/llm"
+	"learn_agent/model"
 	"learn_agent/server"
 	"learn_agent/service"
+	"learn_agent/tools/interview"
+	"learn_agent/tools/jobs"
 )
 
 func main() {
@@ -41,9 +45,19 @@ func main() {
 }
 
 func newAgentService() *service.AgentService {
-	return service.NewAgentService(func() *agent.Agent {
-		return agent.NewDefaultAgent(llm.NewDeepSeekClient())
-	})
+	jobManager := job.NewManager("")
+	llmClient := llm.NewDeepSeekClient()
+	return service.NewAgentServiceWithJobs(func() *agent.Agent {
+		return agent.NewDefaultAgent(llmClient, defaultTools(jobManager, llmClient)...)
+	}, jobManager, service.DefaultIdleTimeout, service.DefaultCleanupInterval)
+}
+
+func defaultTools(jobManager *job.Manager, llmClient *llm.DeepSeekClient) []model.Tool {
+	tools := []model.Tool{
+		interview.NewStartInterviewNotesJobTool(jobManager, llmClient),
+	}
+	tools = append(tools, jobs.Tools(jobManager)...)
+	return tools
 }
 
 func runCLI(agentService *service.AgentService) error {

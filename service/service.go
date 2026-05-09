@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"learn_agent/agent"
+	"learn_agent/job"
 )
 
 const (
@@ -29,6 +30,7 @@ type AgentService struct {
 	sessions        map[string]*sessionRunner
 	idleTimeout     time.Duration
 	cleanupInterval time.Duration
+	jobs            *job.Manager
 	stopCleanup     chan struct{}
 	stopOnce        sync.Once
 }
@@ -59,11 +61,18 @@ func NewAgentService(factory AgentFactory) *AgentService {
 }
 
 func NewAgentServiceWithConfig(factory AgentFactory, idleTimeout time.Duration, cleanupInterval time.Duration) *AgentService {
+	return NewAgentServiceWithJobs(factory, job.NewManager(""), idleTimeout, cleanupInterval)
+}
+
+func NewAgentServiceWithJobs(factory AgentFactory, jobs *job.Manager, idleTimeout time.Duration, cleanupInterval time.Duration) *AgentService {
 	if idleTimeout <= 0 {
 		idleTimeout = DefaultIdleTimeout
 	}
 	if cleanupInterval <= 0 {
 		cleanupInterval = DefaultCleanupInterval
+	}
+	if jobs == nil {
+		jobs = job.NewManager("")
 	}
 
 	s := &AgentService{
@@ -71,11 +80,16 @@ func NewAgentServiceWithConfig(factory AgentFactory, idleTimeout time.Duration, 
 		sessions:        map[string]*sessionRunner{},
 		idleTimeout:     idleTimeout,
 		cleanupInterval: cleanupInterval,
+		jobs:            jobs,
 		stopCleanup:     make(chan struct{}),
 	}
 
 	go s.cleanupLoop()
 	return s
+}
+
+func (s *AgentService) Jobs() *job.Manager {
+	return s.jobs
 }
 
 func (s *AgentService) NewSession() SessionResult {
@@ -171,6 +185,9 @@ func (s *AgentService) Shutdown() {
 
 	for _, sessionID := range sessionIDs {
 		_, _ = s.CloseSession(sessionID)
+	}
+	if s.jobs != nil {
+		s.jobs.Shutdown()
 	}
 }
 

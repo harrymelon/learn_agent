@@ -9,10 +9,11 @@ import (
 	"strings"
 	"sync"
 
+	"learn_agent/job"
 	"learn_agent/service"
 )
 
-const Version = "v0.4.0"
+const Version = "v0.6.0"
 
 func Run(agentService *service.AgentService) error {
 	reader := bufio.NewScanner(os.Stdin)
@@ -21,6 +22,8 @@ func Run(agentService *service.AgentService) error {
 	state := &interruptState{service: agentService, sessionID: sessionID}
 	stopInterrupts := handleInterrupts(state)
 	defer stopInterrupts()
+	stopJobEvents := printJobEvents(agentService.Jobs())
+	defer stopJobEvents()
 
 	printBanner(sessionID)
 
@@ -170,6 +173,45 @@ func printHelp() {
 	fmt.Println("  /help  查看帮助")
 	fmt.Println("  /new   开启新 session")
 	fmt.Println("  /exit  退出")
+}
+
+func printJobEvents(manager *job.Manager) func() {
+	if manager == nil {
+		return func() {}
+	}
+	events, cancel := manager.SubscribeAll()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for event := range events {
+			printJobEvent(event)
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func printJobEvent(event job.Event) {
+	switch event.Type {
+	case "progress":
+		if event.Stage != "" {
+			fmt.Printf("\n[job %s] %s: %s\n", event.JobID, event.Stage, event.Message)
+			return
+		}
+		fmt.Printf("\n[job %s] %s\n", event.JobID, event.Message)
+	case "status":
+		if event.Status == job.StatusSucceeded {
+			fmt.Printf("\n[job %s] completed", event.JobID)
+			if path, ok := event.Data["main_path"].(string); ok && path != "" {
+				fmt.Printf(": %s", path)
+			}
+			fmt.Println()
+			return
+		}
+		fmt.Printf("\n[job %s] %s: %s\n", event.JobID, event.Status, event.Message)
+	}
 }
 
 func clearScreen() {

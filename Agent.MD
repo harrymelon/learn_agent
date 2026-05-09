@@ -1,6 +1,6 @@
 # 本地 Agent
 
-这是一个用于学习 Agent runtime 的本地 Go 项目。当前版本是 `v0.4.0`，支持 CLI REPL、多轮对话、DeepSeek 工具调用、本地工具执行、HTTP API、TraceEvent 记录、Session 持久化、工具结果截断兜底和 Ctrl+C 中断当前任务。
+这是一个用于学习 Agent runtime 的本地 Go 项目。当前版本是 `v0.6.0`，支持 CLI REPL、多轮对话、DeepSeek 工具调用、本地工具执行、HTTP API、TraceEvent 记录、Session 持久化、工具结果截断兜底、Skill 加载、异步 Job、面经 workflow 和 DeepSeek SSE 流式适配。
 
 ## 开发协作规则
 
@@ -9,9 +9,9 @@
 - 关键逻辑需要中文注释，尤其是 Agent loop、Tool handler、外部 API 调用和 session 生命周期。
 - 文档记录在 `Agent.MD`，避免再拆出重复的 `Agents.MD`。
 
-## v0.5.0 目标
+## v0.6.0 目标
 
-v0.5.0 增加一个通用 HTTP Tool Adapter，并用它注册外部 RAG 搜索工具：`search_interview_notes`。
+v0.6.0 在保留通用 Agent loop 的前提下，增加异步 JobManager，把长文档生成下沉为 workflow tool。
 
 目标：
 
@@ -77,9 +77,8 @@ Tool 侧职责：
 
 当前实现计划：
 
-- `agent/http_tool.go` 提供通用 HTTP Tool Adapter。
-- `agent/rag_tool_config.go` 用配置声明 `search_interview_notes`。
-- `agent/init.go` 注册该工具。
+- `tools/util/httpadapter` 提供构造 HTTP-backed tool 的工具侧 util，本身不是具体工具。
+- 具体可注册工具放在 `tools/<domain>/`，由 `agent/init.go` 统一注册。
 - 等真实 RAG API 或 mock service 可跑后，走一次 smoke test。
 
 ```text
@@ -149,6 +148,12 @@ cli/repl.go
 agent/
   Agent runtime。
   负责 RunTurn、LLM/tool loop、session、trace、store、tool registry。
+
+tools/
+  可注册给 LLM 调用的具体工具，按领域拆分。
+
+tools/util/httpadapter/
+  工具构建 util，不直接注册给 LLM。
 
 llm/deepseek.go
   DeepSeek API 适配器。
@@ -255,6 +260,8 @@ POST /chat
 GET /health
 POST /session/new
 POST /session/close
+GET /jobs/{job_id}
+GET /jobs/{job_id}/events
 GET /help
 ```
 
@@ -289,7 +296,7 @@ HTTP:
 - 完整 trace、reasoning、tool result 仍然保存在 session JSON。
 - `session_id` 为空时，`POST /chat` 自动创建新 session。
 - `session_id` 不为空时，只复用内存中的活跃 session；内存没有就返回 `session_not_found`。
-- v0.4.0 支持进程内多轮对话，不做从磁盘 reload。
+- v0.4.0 起支持进程内多轮对话，不做从磁盘 reload。
 - HTTP service 使用 idle cleanup，避免长期不关闭的 session 一直留在内存中。
 
 推荐结构：
@@ -487,7 +494,7 @@ HTTP service 需要 idle cleanup。MVP 可以使用简单 ticker：
 - OpenClaw 默认每日 reset，也支持 idle reset。
 - OpenClaw 有 session maintenance，用于长期存储清理。
 - OpenClaw 使用 per-session queue 保证同一个 session 不会并发运行多个 agent turn。
-- 当前项目 v0.4.0 只实现 idle close、进程内多轮和单 session 互斥，不做 reload、queue 和历史 session 列表。
+- 当前项目只实现 idle close、进程内多轮和单 session 互斥，不做 reload、queue 和历史 session 列表。
 
 启动方式暂定：
 
