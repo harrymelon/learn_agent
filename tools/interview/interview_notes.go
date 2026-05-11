@@ -103,20 +103,14 @@ func timed[T any](timer *workflowTimer, stage, label string, fn func() (T, error
 //
 // LLM 全程不接触全部题目正文，只看 section_index 摘要，避免大输出 token 时长导致超时。
 
+// 真正固定的常量（非调参，不需要 Tuning）。
+// 业务可调参数都在 tuning.go::Tuning。
 const (
 	interviewRAGURL         = "http://127.0.0.1:18080/search"
 	interviewRAGTimeout     = 30 * time.Second
-	interviewDefaultTopK    = 20
 	interviewSampleSize     = 3
 	interviewLLMResultBytes = 64 * 1024
 	interviewOutputDir      = "data"
-	// 给 LLM 看的题目正文 rune 上限。原文超长（往往是 chunk 没切干净混入元信息）会被截断加省略号。
-	// raw 文件仍保留原文，assemble 写最终 MD 时用原文；这里 cap 仅作用于 LLM 分类视图。
-	// 80 char 已足够 LLM 识别题目主题做分类，超过就是为了"读完整题"，不是分类需要。
-	interviewLLMQuestionRuneLimit = 80
-	// 迭代检索硬上限。LLM 在 Skill 里被指示 3 轮内收敛；代码 enforce 防失控。
-	interviewMaxRounds = 3
-	interviewBatchSize = 40
 )
 
 // ---------------- tool 注册 ----------------
@@ -172,11 +166,12 @@ func NewStartInterviewNotesJobTool(manager *job.Manager, llm LLMClient) model.To
 			if llm == nil {
 				return "", fmt.Errorf("workflow LLM 未配置")
 			}
+			tuning := DefaultTuning()
 			spec := interviewNotesWorkflowSpec{
 				Topic:    strings.TrimSpace(asString(args, "topic")),
 				Query:    strings.TrimSpace(asString(args, "query")),
 				Keywords: asStringSlice(args, "keywords"),
-				TopK:     asInt(args, "top_k", interviewDefaultTopK),
+				TopK:     asInt(args, "top_k", tuning.DefaultTopK),
 			}
 			if spec.Topic == "" {
 				return "", fmt.Errorf("缺少参数: topic")
@@ -186,7 +181,7 @@ func NewStartInterviewNotesJobTool(manager *job.Manager, llm LLMClient) model.To
 			}
 
 			started := manager.Start(context.Background(), "interview_notes", func(jobCtx context.Context, reporter job.Reporter) (map[string]any, error) {
-				return runInterviewNotesWorkflow(jobCtx, reporter, llm, spec)
+				return runInterviewNotesWorkflow(jobCtx, reporter, llm, spec, tuning)
 			})
 			out := map[string]any{
 				"job_id":         started.ID,
@@ -404,7 +399,7 @@ func fetchInterviewNotesHandler(ctx context.Context, args map[string]any) (strin
 		return "", fmt.Errorf("缺少参数: query")
 	}
 	keywords := asStringSlice(args, "keywords")
-	topK := asInt(args, "top_k", interviewDefaultTopK)
+	topK := asInt(args, "top_k", DefaultTuning().DefaultTopK)
 	previousPath := strings.TrimSpace(asString(args, "previous_raw_path"))
 
 	raw, rawPath, seenChunks, seenDocs, err := loadOrInitRaw(topic, previousPath)
@@ -473,8 +468,9 @@ func loadOrInitRaw(topic, previousPath string) (*interviewRaw, string, map[strin
 	if existing.Topic != topic {
 		return nil, "", nil, nil, fmt.Errorf("topic 与既有 raw 不一致：previous=%q current=%q", existing.Topic, topic)
 	}
-	if len(existing.Rounds) >= interviewMaxRounds {
-		return nil, "", nil, nil, fmt.Errorf("已达迭代上限 %d 轮，请直接调 assemble_interview_notes", interviewMaxRounds)
+	maxRounds := DefaultTuning().MaxRounds
+	if len(existing.Rounds) >= maxRounds {
+		return nil, "", nil, nil, fmt.Errorf("已达迭代上限 %d 轮，请直接调 assemble_interview_notes", maxRounds)
 	}
 
 	for _, c := range existing.Chunks {
@@ -583,7 +579,7 @@ func containsString(list []string, target string) bool {
 
 func callRAGSearch(ctx context.Context, body ragSearchRequest) (*ragSearchResponse, error) {
 	if body.TopK <= 0 {
-		body.TopK = interviewDefaultTopK
+		body.TopK = DefaultTuning().DefaultTopK
 	}
 
 	payload, err := json.Marshal(body)
@@ -765,11 +761,12 @@ func buildFetchSummary(raw interviewRaw, rawPath string, current fetchRound, nQu
 		NextStep        string         `json:"next_step_hint"`
 	}
 
+	tuning := DefaultTuning()
 	allViews := make([]questionView, 0, len(raw.Questions))
 	for _, q := range raw.Questions {
 		allViews = append(allViews, questionView{
 			ID:        q.ID,
-			Text:      capRunes(q.Text, interviewLLMQuestionRuneLimit),
+			Text:      capRunes(q.Text, tuning.LLMQuestionRuneLimit),
 			SourceURL: q.SourceURL,
 			Count:     q.Count,
 		})
@@ -791,7 +788,7 @@ func buildFetchSummary(raw interviewRaw, rawPath string, current fetchRound, nQu
 		RawPath:         rawPath,
 		Topic:           raw.Topic,
 		Round:           current.Round,
-		MaxRounds:       interviewMaxRounds,
+		MaxRounds:       tuning.MaxRounds,
 		NTotalQuestions: len(raw.Questions),
 		NTotalDocs:      len(raw.Docs),
 		Current: roundView{
@@ -829,18 +826,19 @@ func nextStepHintFirstRound(r fetchRound) string {
 		"在范围内 → 加入下一轮 keywords，调 fetch_interview_notes 时传 previous_raw_path 复用本 raw。",
 		"偏题（如用户问 Java 并发，candidate 出现 Spring/MyBatis）→ 直接丢弃。",
 		"无新相关词 → 直接进入分类，调 assemble_interview_notes。",
-		"硬上限 3 轮，超过后代码会拒绝继续。",
+		fmt.Sprintf("硬上限 %d 轮，超过后代码会拒绝继续。", DefaultTuning().MaxRounds),
 	}, " ")
 }
 
 func nextStepHintLaterRound(r fetchRound) string {
-	if r.Round >= interviewMaxRounds {
+	tuning := DefaultTuning()
+	if r.Round >= tuning.MaxRounds {
 		return "已到迭代上限，无论 candidate_keywords 如何，都必须直接进入分类阶段调 assemble_interview_notes。"
 	}
 	return strings.Join([]string{
 		"再次评估 candidate_keywords。注意：本轮只返回 new_questions（增量），完整列表你已经在 round 1 的对话历史里见过。",
 		"若仍有用户原意范围内的新词 → 再调一轮 fetch（previous_raw_path 仍传同一个）。",
-		"若新增题数 < 5 或无相关候选 → 收敛，调 assemble_interview_notes。",
+		fmt.Sprintf("若新增题数 < %d 或无相关候选 → 收敛，调 assemble_interview_notes。", tuning.MinNewQuestionsToContinue),
 	}, " ")
 }
 
@@ -860,12 +858,9 @@ type searchDecision struct {
 }
 
 // 题数超过该阈值的细分组要在渲染时拆子段；细分组数量超过该阈值要再聚成父组（H2 父 / H3 细）。
-const (
-	maxQuestionsPerLeaf = 25
-	flatGroupThreshold  = 7
-)
+// 默认值见 tuning.go::DefaultTuning（MaxQuestionsPerLeaf / FlatGroupThreshold）。
 
-func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm LLMClient, spec interviewNotesWorkflowSpec) (map[string]any, error) {
+func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm LLMClient, spec interviewNotesWorkflowSpec, tuning Tuning) (map[string]any, error) {
 	timer := newWorkflowTimer(reporter)
 	rawPath := filepath.Join(interviewOutputDir, fmt.Sprintf("notes-raw-%s.json", time.Now().Format("20060102-150405")))
 	raw := &interviewRaw{Topic: spec.Topic}
@@ -873,10 +868,10 @@ func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm L
 	seenDocs := map[string]struct{}{}
 	keywords := uniqueStrings(spec.Keywords)
 	if spec.TopK <= 0 {
-		spec.TopK = interviewDefaultTopK
+		spec.TopK = tuning.DefaultTopK
 	}
 
-	for roundIndex := 1; roundIndex <= interviewMaxRounds; roundIndex++ {
+	for roundIndex := 1; roundIndex <= tuning.MaxRounds; roundIndex++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -924,7 +919,7 @@ func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm L
 			"raw_path":          rawPath,
 		})
 
-		if roundIndex >= interviewMaxRounds || nNewQuestions < 5 || len(round.CandidateKeywords) == 0 {
+		if roundIndex >= tuning.MaxRounds || nNewQuestions < tuning.MinNewQuestionsToContinue || len(round.CandidateKeywords) == 0 {
 			break
 		}
 		decision, err := timed(timer, "judge", fmt.Sprintf("judge_round_%d", roundIndex), func() (searchDecision, error) {
@@ -944,21 +939,21 @@ func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm L
 		return nil, fmt.Errorf("未检索到可生成面经的题目")
 	}
 
-	nBatches := (len(raw.Questions) + interviewBatchSize - 1) / interviewBatchSize
+	nBatches := (len(raw.Questions) + tuning.BatchSize - 1) / tuning.BatchSize
 	reporter.Progress("classify", "开始批量分类题目（细标题由 LLM 自由生成）", map[string]any{
-		"batch_size":  interviewBatchSize,
+		"batch_size":  tuning.BatchSize,
 		"n_batches":   nBatches,
 		"n_questions": len(raw.Questions),
 	})
 
 	groupings := []assembleGrouping{}
 	batchIdx := 0
-	for start := 0; start < len(raw.Questions); start += interviewBatchSize {
+	for start := 0; start < len(raw.Questions); start += tuning.BatchSize {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
 		batchIdx++
-		end := start + interviewBatchSize
+		end := start + tuning.BatchSize
 		if end > len(raw.Questions) {
 			end = len(raw.Questions)
 		}
@@ -966,7 +961,7 @@ func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm L
 		existingTitles := groupingTitles(groupings)
 		label := fmt.Sprintf("classify_batch_%d", batchIdx)
 		batchGroupings, err := timed(timer, "classify", label, func() ([]assembleGrouping, error) {
-			return classifyQuestionBatch(ctx, llm, spec.Topic, existingTitles, batch)
+			return classifyQuestionBatch(ctx, llm, spec.Topic, existingTitles, batch, tuning.LLMQuestionRuneLimit)
 		})
 		if err != nil {
 			return nil, err
@@ -981,13 +976,13 @@ func runInterviewNotesWorkflow(ctx context.Context, reporter job.Reporter, llm L
 	}
 
 	parents, err := timed(timer, "organize", "organize_parents", func() ([]parentGroup, error) {
-		return organizeFineGroups(ctx, llm, spec.Topic, groupings)
+		return organizeFineGroups(ctx, llm, spec.Topic, groupings, tuning.FlatGroupThreshold)
 	})
 	if err != nil {
 		return nil, err
 	}
 
-	mainPath, otherPath, stats, err := writeInterviewFinalMarkdown(raw, defaultIntro(spec.Topic, len(raw.Questions), len(groupings)), groupings, parents)
+	mainPath, otherPath, stats, err := writeInterviewFinalMarkdown(raw, defaultIntro(spec.Topic, len(raw.Questions), len(groupings)), groupings, parents, tuning.MaxQuestionsPerLeaf)
 	if err != nil {
 		return nil, err
 	}
@@ -1032,7 +1027,8 @@ func judgeSearchDecision(ctx context.Context, llm LLMClient, topic string, keywo
 // classifyQuestionBatch 让 LLM 自由生成细粒度知识点标题并分配题目。
 // existingTitles：之前 batch 已经产出的标题表，告诉 LLM 优先复用以减少跨批 fragmentation。
 // 第一个 batch 调用时 existingTitles 为空，纯自由生成。
-func classifyQuestionBatch(ctx context.Context, llm LLMClient, topic string, existingTitles []string, questions []interviewQuestion) ([]assembleGrouping, error) {
+// runeLimit：题目正文给 LLM 看的截断长度。
+func classifyQuestionBatch(ctx context.Context, llm LLMClient, topic string, existingTitles []string, questions []interviewQuestion, runeLimit int) ([]assembleGrouping, error) {
 	system := "你只输出 JSON，不输出解释和 Markdown 包裹。" +
 		"任务：把每个 question_id 分到一个具体的细粒度知识点标题（如『HashMap 扩容机制』而非『Java 基础』）。" +
 		"标题朴素具体、不互相覆盖、不出现营销词。" +
@@ -1045,7 +1041,7 @@ func classifyQuestionBatch(ctx context.Context, llm LLMClient, topic string, exi
 	}
 
 	user := fmt.Sprintf("主题: %s\n\n%s待分类题目:\n%s\n\n输出 JSON 数组: [{\"title\":\"细标题\",\"question_ids\":[\"q1\",\"q2\"]}]",
-		topic, existingBlock, renderQuestionIndex(questions))
+		topic, existingBlock, renderQuestionIndex(questions, runeLimit))
 
 	messages := []model.Message{
 		{Role: "system", Content: system},
@@ -1070,11 +1066,11 @@ type parentGroup struct {
 }
 
 // organizeFineGroups 把细标题（classify 阶段产出）聚成父组。
-// 细标题数 <= flatGroupThreshold：不聚，直接 nil 表示扁平 H2 渲染。
+// 细标题数 <= flatThreshold：不聚，直接 nil 表示扁平 H2 渲染。
 // 否则：调一次 LLM，输入仅是细标题字符串列表，输出父→子映射。
 // 这一调用很便宜（输入只有 N 个 title 字符串，没有题目正文）。
-func organizeFineGroups(ctx context.Context, llm LLMClient, topic string, groupings []assembleGrouping) ([]parentGroup, error) {
-	if len(groupings) <= flatGroupThreshold {
+func organizeFineGroups(ctx context.Context, llm LLMClient, topic string, groupings []assembleGrouping, flatThreshold int) ([]parentGroup, error) {
+	if len(groupings) <= flatThreshold {
 		return nil, nil
 	}
 
@@ -1173,24 +1169,12 @@ func defaultIntro(topic string, nQuestions, nGroups int) string {
 		topic, nQuestions, nGroups)
 }
 
-func renderQuestionIndex(questions []interviewQuestion) string {
+func renderQuestionIndex(questions []interviewQuestion, runeLimit int) string {
 	lines := make([]string, 0, len(questions))
 	for _, q := range questions {
-		lines = append(lines, fmt.Sprintf("- %s: %s", q.ID, capRunes(q.Text, interviewLLMQuestionRuneLimit)))
+		lines = append(lines, fmt.Sprintf("- %s: %s", q.ID, capRunes(q.Text, runeLimit)))
 	}
 	return strings.Join(lines, "\n")
-}
-
-func defaultTaxonomy(topic string) []string {
-	return []string{
-		topic + " 基础概念",
-		topic + " 架构设计",
-		topic + " 工程实现",
-		topic + " 工具调用",
-		topic + " RAG 与记忆",
-		topic + " 生产问题",
-		topic + " 评估与优化",
-	}
 }
 
 func mergeGroupings(existing []assembleGrouping, next []assembleGrouping) []assembleGrouping {
@@ -1324,7 +1308,7 @@ func assembleInterviewNotesHandler(ctx context.Context, args map[string]any) (st
 		return "", err
 	}
 
-	mainPath, otherPath, stats, err := writeInterviewFinalMarkdown(raw, intro, groupings, nil)
+	mainPath, otherPath, stats, err := writeInterviewFinalMarkdown(raw, intro, groupings, nil, DefaultTuning().MaxQuestionsPerLeaf)
 	if err != nil {
 		return "", err
 	}
@@ -1387,7 +1371,7 @@ func loadInterviewRaw(path string) (*interviewRaw, error) {
 // parents：可选父分组（H2 父 / H3 细两层渲染）。nil 表示扁平 H2 渲染。
 // 未被任何 grouping 引用的题目自动进 other 文档，方便检查知识点是否还有缺漏。
 // LLM 给的 id 在 raw 里找不到时记入 unknownIDs，向 LLM 反馈但不阻断生成。
-func writeInterviewFinalMarkdown(raw *interviewRaw, intro string, groupings []assembleGrouping, parents []parentGroup) (string, string, assembleStats, error) {
+func writeInterviewFinalMarkdown(raw *interviewRaw, intro string, groupings []assembleGrouping, parents []parentGroup, maxQuestionsPerLeaf int) (string, string, assembleStats, error) {
 	indexByID := make(map[string]interviewQuestion, len(raw.Questions))
 	for _, q := range raw.Questions {
 		indexByID[q.ID] = q
@@ -1441,7 +1425,7 @@ func writeInterviewFinalMarkdown(raw *interviewRaw, intro string, groupings []as
 	mainPath := filepath.Join(interviewOutputDir, fmt.Sprintf("notes-%s.md", ts))
 	otherPath := filepath.Join(interviewOutputDir, fmt.Sprintf("notes-%s-other.md", ts))
 
-	mainContent := renderMainMarkdown(raw, intro, groupings, groupBuckets, parents, stats)
+	mainContent := renderMainMarkdown(raw, intro, groupings, groupBuckets, parents, stats, maxQuestionsPerLeaf)
 	if err := os.WriteFile(mainPath, []byte(mainContent), 0o644); err != nil {
 		return "", "", stats, err
 	}
@@ -1456,7 +1440,7 @@ func writeInterviewFinalMarkdown(raw *interviewRaw, intro string, groupings []as
 // renderMainMarkdown 支持两种渲染：
 //   - parents == nil 或空：扁平 H2 模式，每个 grouping 一个 H2，单组超过 maxQuestionsPerLeaf 拆 ### 子段。
 //   - parents 非空：两层 H2 父 / H3 细，每个细标题对应一个 grouping。
-func renderMainMarkdown(raw *interviewRaw, intro string, groupings []assembleGrouping, buckets [][]interviewQuestion, parents []parentGroup, stats assembleStats) string {
+func renderMainMarkdown(raw *interviewRaw, intro string, groupings []assembleGrouping, buckets [][]interviewQuestion, parents []parentGroup, stats assembleStats, maxQuestionsPerLeaf int) string {
 	bucketByTitle := make(map[string][]interviewQuestion, len(groupings))
 	groupingByTitle := make(map[string]int, len(groupings))
 	for i, g := range groupings {
@@ -1476,14 +1460,14 @@ func renderMainMarkdown(raw *interviewRaw, intro string, groupings []assembleGro
 	}
 
 	if len(parents) > 0 {
-		renderHierarchical(&b, parents, bucketByTitle)
+		renderHierarchical(&b, parents, bucketByTitle, maxQuestionsPerLeaf)
 	} else {
-		renderFlat(&b, groupings, buckets)
+		renderFlat(&b, groupings, buckets, maxQuestionsPerLeaf)
 	}
 	return b.String()
 }
 
-func renderFlat(b *strings.Builder, groupings []assembleGrouping, buckets [][]interviewQuestion) {
+func renderFlat(b *strings.Builder, groupings []assembleGrouping, buckets [][]interviewQuestion, maxQuestionsPerLeaf int) {
 	b.WriteString("## 目录\n\n")
 	for i, g := range groupings {
 		fmt.Fprintf(b, "%d. %s（%d 题）\n", i+1, g.Title, len(buckets[i]))
@@ -1492,11 +1476,11 @@ func renderFlat(b *strings.Builder, groupings []assembleGrouping, buckets [][]in
 
 	for i, g := range groupings {
 		fmt.Fprintf(b, "## %s\n\n", g.Title)
-		writeQuestionsWithSubBins(b, buckets[i], g.Title, "###")
+		writeQuestionsWithSubBins(b, buckets[i], g.Title, "###", maxQuestionsPerLeaf)
 	}
 }
 
-func renderHierarchical(b *strings.Builder, parents []parentGroup, bucketByTitle map[string][]interviewQuestion) {
+func renderHierarchical(b *strings.Builder, parents []parentGroup, bucketByTitle map[string][]interviewQuestion, maxQuestionsPerLeaf int) {
 	b.WriteString("## 目录\n\n")
 	for i, p := range parents {
 		total := 0
@@ -1515,21 +1499,21 @@ func renderHierarchical(b *strings.Builder, parents []parentGroup, bucketByTitle
 		for _, child := range p.Children {
 			questions := bucketByTitle[child]
 			fmt.Fprintf(b, "### %s\n\n", child)
-			writeQuestionsWithSubBins(b, questions, child, "####")
+			writeQuestionsWithSubBins(b, questions, child, "####", maxQuestionsPerLeaf)
 		}
 	}
 }
 
-// writeQuestionsWithSubBins 单组超过 maxQuestionsPerLeaf 时机械分桶，subHeaderPrefix 决定子标题层级（### 或 ####）。
-func writeQuestionsWithSubBins(b *strings.Builder, entries []interviewQuestion, title, subHeaderPrefix string) {
-	if len(entries) <= maxQuestionsPerLeaf {
+// writeQuestionsWithSubBins 单组超过 maxPerLeaf 时机械分桶，subHeaderPrefix 决定子标题层级（### 或 ####）。
+func writeQuestionsWithSubBins(b *strings.Builder, entries []interviewQuestion, title, subHeaderPrefix string, maxPerLeaf int) {
+	if len(entries) <= maxPerLeaf {
 		writeQuestionList(b, entries)
 		return
 	}
-	binCount := (len(entries) + maxQuestionsPerLeaf - 1) / maxQuestionsPerLeaf
+	binCount := (len(entries) + maxPerLeaf - 1) / maxPerLeaf
 	for i := 0; i < binCount; i++ {
-		start := i * maxQuestionsPerLeaf
-		end := start + maxQuestionsPerLeaf
+		start := i * maxPerLeaf
+		end := start + maxPerLeaf
 		if end > len(entries) {
 			end = len(entries)
 		}
