@@ -24,7 +24,15 @@
       "Bash(codesign -dv package/bin/claude.exe)",
       "Bash(npm pack *)",
       "Bash(codesign -dv /tmp/claude-check/darwin133/package/claude)",
-      "Bash(npm install *)"
+      "Bash(npm install *)",
+      "Bash(awk 'BEGIN{c=0} {a[c++]=$1} END{print \"min=\"a[0], \"p50=\"a[int\\(c*0.5\\)], \"p90=\"a[int\\(c*0.9\\)], \"p99=\"a[int\\(c*0.99\\)], \"max=\"a[c-1], \"n=\"c}')",
+      "Bash(awk 'BEGIN{n=0;has=0} {n++; if\\(/\\\\\\\\n/||index\\($0,\"\\\\n\"\\)\\) has++} END{print \"rows_with_newline=\"has, \"total=\"n}')",
+      "Read(//Users/xukangcheng/**)",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-ingest --limit 50 --concurrency 4)",
+      "Bash(echo '{\"ids\":[],\"updated_at\":\"\"}')",
+      "Bash(rm -f /Users/xukangcheng/projects/agent/knowledge/_state/taxonomy.json)",
+      "Bash(rm -rf /Users/xukangcheng/projects/agent/knowledge/tree/*)",
+      "Bash(/tmp/learn_agent_knowledge knowledge-tree *)"
     ]
   }
 }

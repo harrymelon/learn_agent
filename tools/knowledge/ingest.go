@@ -1,0 +1,304 @@
+package knowledge
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"learn_agent/model"
+)
+
+// LLMClient 复用 interview 那边的形态，独立定义避免 import cycle。
+type LLMClient interface {
+	Chat(ctx context.Context, messages []model.Message, tools []model.Tool) (model.Message, error)
+}
+
+// Pipeline 一次 ingest 的入口配置。
+type Pipeline struct {
+	LLM           LLMClient
+	StateDir      string // knowledge/_state
+	TreeDir       string // knowledge/tree
+	Concurrency   int    // 并行 LLM 调用数（第一版默认 1，让 catalog 滚雪球）
+	LLMTimeoutSec int    // 单次 LLM 调用超时秒数
+	MaxRetries    int    // LLM 解析失败重试次数
+
+	// SplitThreshold pool 行数 ≥ 此值且距上次 split 增长足够时触发 split。
+	// 0 表示不自动 split（只 ingest）。
+	SplitThreshold int
+
+	// MaxSplitDepth 路径深度上限。"服务端技术/语言/Java" = 3 层；超此值不再继续 split。
+	MaxSplitDepth int
+}
+
+// IngestResult 给上层报告统计。
+type IngestResult struct {
+	Processed int
+	Skipped   int
+	Failed    int
+	Questions int      // 写入 pool 的题数
+	FailedIDs []string // ingest 失败的 content_id
+	Splits    []SplitResult
+}
+
+// extracted 是 LLM 单次调用对一条 content 抽取出的全部题。
+type extracted struct {
+	Question   string `json:"question"`
+	TargetPath string `json:"target_path"` // 必须是 LeafBuckets() 之一，或者已存在的某个 path
+}
+
+// IngestRecords 处理一批 raw record。串行 / 并行视 Pipeline.Concurrency。
+//
+// 流程：
+//  1. 已处理跳过
+//  2. 切候选行
+//  3. LLM 抽取 + 路由（单次调用同时拿 question 和 target_path）
+//  4. 写 pool（{tree}/{target_path}/questions.jsonl 追加）
+//  5. ingest 全部完成后，扫所有 pool，对超阈值的逐个 split（递归）
+//  6. flush state
+func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []RawRecord) (*IngestResult, error) {
+	if p.Concurrency <= 0 {
+		p.Concurrency = 1
+	}
+	if p.LLMTimeoutSec <= 0 {
+		p.LLMTimeoutSec = 90
+	}
+	if p.MaxRetries <= 0 {
+		p.MaxRetries = 3
+	}
+	if p.MaxSplitDepth <= 0 {
+		p.MaxSplitDepth = 6
+	}
+
+	result := &IngestResult{}
+
+	for _, rec := range records {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if state.IsProcessed(rec.ContentID) {
+			result.Skipped++
+			continue
+		}
+		lines := SplitToCandidateLines(rec.ContentPreview)
+		if len(lines) == 0 {
+			state.MarkProcessed(rec.ContentID)
+			result.Skipped++
+			continue
+		}
+
+		// 每次都重读当前 tree paths，新 leaf 会立刻被下一条看到
+		paths, _ := WalkAllPaths(p.TreeDir)
+
+		items, err := p.extractAndRoute(ctx, rec, lines, paths)
+		if err != nil {
+			result.Failed++
+			result.FailedIDs = append(result.FailedIDs, rec.ContentID)
+			continue
+		}
+
+		// 按 target_path 分桶 append
+		bucket := map[string][]PoolItem{}
+		for i, e := range items {
+			path, ok := normalizeTargetPath(e.TargetPath)
+			if !ok {
+				path = "其他"
+			}
+			bucket[path] = append(bucket[path], PoolItem{
+				QID:       MakeQID(rec.ContentID, i),
+				Question:  e.Question,
+				ContentID: rec.ContentID,
+				Title:     rec.Title,
+			})
+		}
+		for path, batch := range bucket {
+			if err := AppendToPool(p.TreeDir, path, batch); err != nil {
+				result.Failed++
+				result.FailedIDs = append(result.FailedIDs, rec.ContentID)
+				return result, fmt.Errorf("append pool %s 失败: %w", path, err)
+			}
+			result.Questions += len(batch)
+		}
+		state.MarkProcessed(rec.ContentID)
+		result.Processed++
+
+		if err := state.Flush(); err != nil {
+			return result, err
+		}
+	}
+
+	// 自动 split：扫所有 pool，对超阈值的递归切
+	if p.SplitThreshold > 0 {
+		splits, err := p.autoSplit(ctx)
+		result.Splits = splits
+		if err != nil {
+			return result, err
+		}
+	}
+
+	return result, nil
+}
+
+// extractAndRoute 对一条 content 调一次 LLM。
+// 返回 [{question, target_path}]。
+func (p *Pipeline) extractAndRoute(ctx context.Context, rec RawRecord, lines []string, paths []PoolInfo) ([]extracted, error) {
+	system := buildExtractSystem(paths)
+	user := buildExtractUser(rec, lines)
+
+	messages := []model.Message{
+		{Role: "system", Content: system},
+		{Role: "user", Content: user},
+	}
+
+	var lastErr error
+	for attempt := 1; attempt <= p.MaxRetries; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		callCtx, cancel := context.WithTimeout(ctx, time.Duration(p.LLMTimeoutSec)*time.Second)
+		msg, err := p.LLM.Chat(callCtx, messages, nil)
+		cancel()
+		if err != nil {
+			lastErr = fmt.Errorf("attempt %d LLM 调用失败: %w", attempt, err)
+			continue
+		}
+		var out []extracted
+		if perr := unmarshalJSONArray(msg.Content, &out); perr != nil {
+			lastErr = fmt.Errorf("attempt %d 解析失败: %w (响应前 80 字: %q)", attempt, perr, capRunes(msg.Content, 80))
+			continue
+		}
+		clean := make([]extracted, 0, len(out))
+		for _, q := range out {
+			q.Question = strings.TrimSpace(q.Question)
+			q.TargetPath = strings.TrimSpace(q.TargetPath)
+			if q.Question == "" {
+				continue
+			}
+			clean = append(clean, q)
+		}
+		return clean, nil
+	}
+	return nil, fmt.Errorf("LLM 抽取失败 (尝试 %d 次): %w", p.MaxRetries, lastErr)
+}
+
+func buildExtractSystem(paths []PoolInfo) string {
+	var sb strings.Builder
+	sb.WriteString("你是后端面试题归类助手。任务：\n")
+	sb.WriteString("从一段面经原文中抽出全部独立的【技术问题】或【知识点条目】，每条挂到一个目标路径。\n\n")
+
+	sb.WriteString("【输出格式】严格 JSON 数组。第一字符必须是 [，最后一字符必须是 ]。无任何解释、无 Markdown 围栏。每个元素：\n")
+	sb.WriteString(`{"question": "...", "target_path": "..."}`)
+	sb.WriteString("\n\n")
+
+	sb.WriteString("【字段含义】\n")
+	sb.WriteString("- question: 改写为完整问句或知识点短语（如『MySQL 的 B+ 树为什么不用 B 树』），保留原信息，去口水。\n")
+	sb.WriteString("- target_path: 必须从下面【可选路径】里精确选一个，字符不可改动。\n\n")
+
+	sb.WriteString("【可选路径 = 锁定父路径 + 当前已存在的具体路径】\n")
+	sb.WriteString("锁定父路径（题目找不到更具体路径时挂这里）：\n")
+	for _, p := range LeafBuckets() {
+		hint := HintForPath(p)
+		sb.WriteString("- ")
+		sb.WriteString(p)
+		if hint != "" {
+			sb.WriteString("：")
+			sb.WriteString(hint)
+		}
+		sb.WriteString("\n")
+	}
+
+	if len(paths) > 0 {
+		sb.WriteString("\n当前已存在的具体路径（题目命中时优先选这些）：\n")
+		limit := min(len(paths), 200)
+		for _, info := range paths[:limit] {
+			fmt.Fprintf(&sb, "- %s （已有 %d 题）\n", info.Path, info.Count)
+		}
+	}
+
+	sb.WriteString("\n【过滤规则】\n")
+	sb.WriteString("- 只收技术问题、知识点、面试经验条目；纯抱怨/抒情/打招呼跳过。\n")
+	sb.WriteString("- 自我介绍、项目深挖、谈薪等软技能内容归 /面试软技能/ 下相应路径。\n")
+	sb.WriteString("- 一段原文里同主题多次提到的同一题去重，只输出一次。\n")
+	sb.WriteString("- 实在归不到任何已知路径，输出 target_path 为『其他』。\n")
+	return sb.String()
+}
+
+func buildExtractUser(rec RawRecord, lines []string) string {
+	var sb strings.Builder
+	sb.WriteString("【面经标题】")
+	sb.WriteString(rec.Title)
+	sb.WriteString("\n\n【候选行】（每行一条，可能含噪声）\n")
+	for i, line := range lines {
+		fmt.Fprintf(&sb, "%d. %s\n", i+1, line)
+	}
+	return sb.String()
+}
+
+// normalizeTargetPath 校验 LLM 给的 target_path 是不是在合法清单里。
+// 接受：LeafBuckets 之一、或当前 tree 里已存在的任何路径（这里只校验 LeafBuckets，
+// 已存在路径在外层重新 walk 后判定）。
+//
+// 注：这里只对 LeafBuckets 做硬校验，因为 LLM 也可能返回已 split 出的子路径，
+// 那种情况我们走宽松：只要 path 字符串合法（有内容），就接受，相信 LLM 选择。
+func normalizeTargetPath(p string) (string, bool) {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return "", false
+	}
+	// 防 path traversal
+	if strings.Contains(p, "..") || strings.HasPrefix(p, "/") {
+		return "", false
+	}
+	// 校验：要么命中 LeafBuckets，要么是合法相对路径（split 后子路径）
+	if slices.Contains(LeafBuckets(), p) {
+		return p, true
+	}
+	// 子路径：必须以 LeafBuckets 之一为前缀
+	for _, parent := range LeafBuckets() {
+		if strings.HasPrefix(p, parent+"/") {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+// unmarshalJSONArray 容错解析 LLM 输出（剥代码围栏 + 找 [] 范围）。
+func unmarshalJSONArray(text string, target any) error {
+	text = strings.TrimSpace(text)
+	if strings.HasPrefix(text, "```") {
+		text = strings.TrimPrefix(text, "```json")
+		text = strings.TrimPrefix(text, "```")
+		text = strings.TrimSuffix(text, "```")
+		text = strings.TrimSpace(text)
+	}
+	if err := json.Unmarshal([]byte(text), target); err == nil {
+		return nil
+	}
+	start := strings.Index(text, "[")
+	end := strings.LastIndex(text, "]")
+	if start < 0 || end < 0 || end < start {
+		return fmt.Errorf("未找到 JSON 数组")
+	}
+	return json.Unmarshal([]byte(text[start:end+1]), target)
+}
+
+func capRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
+		return s
+	}
+	r := []rune(s)
+	return string(r[:limit]) + "…"
+}
+
+// sanitizeFsName 给 split 出来的 leaf_name 用，去掉文件系统不安全字符。
+func sanitizeFsName(s string) string {
+	s = strings.TrimSpace(s)
+	bad := `/\:*?"<>|`
+	for _, c := range bad {
+		s = strings.ReplaceAll(s, string(c), "_")
+	}
+	return s
+}
