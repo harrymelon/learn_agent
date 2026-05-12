@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -75,9 +76,20 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 
 	result := &IngestResult{}
 
+	// 先 walk 一次拿初始 catalog（concurrency>1 时所有 worker 共享，省 IO）。
+	// 串行模式（concurrency=1）每次刷新，让新 leaf 立刻被下一条看到。
+	var initialPaths []PoolInfo
+	if p.Concurrency > 1 {
+		initialPaths, _ = WalkAllPaths(p.TreeDir)
+	}
+
+	sem := make(chan struct{}, p.Concurrency)
+	var wg sync.WaitGroup
+	var mu sync.Mutex // 保护 result + state.Flush 节流
+
 	for _, rec := range records {
 		if ctx.Err() != nil {
-			return result, ctx.Err()
+			break
 		}
 		if state.IsProcessed(rec.ContentID) {
 			result.Skipped++
@@ -90,45 +102,56 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 			continue
 		}
 
-		// 每次都重读当前 tree paths，新 leaf 会立刻被下一条看到
-		paths, _ := WalkAllPaths(p.TreeDir)
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(rec RawRecord, lines []string) {
+			defer wg.Done()
+			defer func() { <-sem }()
 
-		items, err := p.extractAndRoute(ctx, rec, lines, paths)
-		if err != nil {
-			result.Failed++
-			result.FailedIDs = append(result.FailedIDs, rec.ContentID)
-			continue
-		}
-
-		// 按 target_path 分桶 append
-		bucket := map[string][]PoolItem{}
-		for i, e := range items {
-			path, ok := normalizeTargetPath(e.TargetPath)
-			if !ok {
-				path = "其他"
+			paths := initialPaths
+			if p.Concurrency == 1 {
+				// 串行模式滚雪球：每条都拿最新 catalog
+				paths, _ = WalkAllPaths(p.TreeDir)
 			}
-			bucket[path] = append(bucket[path], PoolItem{
-				QID:       MakeQID(rec.ContentID, i),
-				Question:  e.Question,
-				ContentID: rec.ContentID,
-				Title:     rec.Title,
-			})
-		}
-		for path, batch := range bucket {
-			if err := AppendToPool(p.TreeDir, path, batch); err != nil {
+
+			items, err := p.extractAndRoute(ctx, rec, lines, paths)
+
+			mu.Lock()
+			defer mu.Unlock()
+
+			if err != nil {
 				result.Failed++
 				result.FailedIDs = append(result.FailedIDs, rec.ContentID)
-				return result, fmt.Errorf("append pool %s 失败: %w", path, err)
+				return
 			}
-			result.Questions += len(batch)
-		}
-		state.MarkProcessed(rec.ContentID)
-		result.Processed++
 
-		if err := state.Flush(); err != nil {
-			return result, err
-		}
+			bucket := map[string][]PoolItem{}
+			for i, e := range items {
+				path, ok := normalizeTargetPath(e.TargetPath)
+				if !ok {
+					path = "其他"
+				}
+				bucket[path] = append(bucket[path], PoolItem{
+					QID:       MakeQID(rec.ContentID, i),
+					Question:  e.Question,
+					ContentID: rec.ContentID,
+					Title:     rec.Title,
+				})
+			}
+			for path, batch := range bucket {
+				if err := AppendToPool(p.TreeDir, path, batch); err != nil {
+					result.Failed++
+					result.FailedIDs = append(result.FailedIDs, rec.ContentID)
+					return
+				}
+				result.Questions += len(batch)
+			}
+			state.MarkProcessed(rec.ContentID)
+			result.Processed++
+			_ = state.Flush()
+		}(rec, lines)
 	}
+	wg.Wait()
 
 	// 自动 split：扫所有 pool，对超阈值的递归切
 	if p.SplitThreshold > 0 {

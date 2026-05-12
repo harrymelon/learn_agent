@@ -55,9 +55,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "knowledge-split":
+			if err := runKnowledgeSplit(os.Args[2:]); err != nil {
+				fmt.Println("knowledge-split 失败:", err)
+				os.Exit(1)
+			}
+			return
 		default:
 			fmt.Println("未知命令:", os.Args[1])
-			fmt.Println("可用命令: repl, serve, knowledge-ingest, knowledge-tree, knowledge-reroute")
+			fmt.Println("可用命令: repl, serve, knowledge-ingest, knowledge-tree, knowledge-reroute, knowledge-split")
 			return
 		}
 	}
@@ -80,6 +86,11 @@ func defaultTools(jobManager *job.Manager, llmClient *llm.DeepSeekClient) []mode
 		interview.NewStartInterviewNotesJobTool(jobManager, llmClient),
 	}
 	tools = append(tools, jobs.Tools(jobManager)...)
+	tools = append(tools, knowledge.Tools(
+		llmClient,
+		"/Users/xukangcheng/projects/agent/knowledge/tree",
+		"/Users/xukangcheng/projects/agent/knowledge/_state",
+	)...)
 	return tools
 }
 
@@ -127,7 +138,9 @@ func runKnowledgeIngest(args []string) error {
 		MaxSplitDepth:  *maxSplitDepth,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
+	// 不给整体设 timeout：单次 LLM 调用已有 90s 自带超时（pipeline.LLMTimeoutSec），
+	// ingest 本身没必要硬截断。Ctrl-C 仍可中断。
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	start := time.Now()
@@ -154,6 +167,40 @@ func runKnowledgeIngest(args []string) error {
 	return nil
 }
 
+func runKnowledgeSplit(args []string) error {
+	fs := flag.NewFlagSet("knowledge-split", flag.ExitOnError)
+	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
+	splitThreshold := fs.Int("split-threshold", 30, "pool 题数 ≥ 此值触发 split")
+	maxSplitDepth := fs.Int("max-split-depth", 6, "split 路径深度上限")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	pipeline := &knowledge.Pipeline{
+		LLM:            llm.NewDeepSeekClient(),
+		StateDir:       *stateDir,
+		TreeDir:        *treeDir,
+		LLMTimeoutSec:  90,
+		MaxRetries:     3,
+		SplitThreshold: *splitThreshold,
+		MaxSplitDepth:  *maxSplitDepth,
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	start := time.Now()
+	splits, err := pipeline.AutoSplit(ctx)
+	blob, _ := json.MarshalIndent(map[string]any{
+		"splits":      splits,
+		"n_splits":    len(splits),
+		"elapsed_sec": time.Since(start).Seconds(),
+	}, "", "  ")
+	fmt.Println(string(blob))
+	return err
+}
+
 func runKnowledgeReroute(args []string) error {
 	fs := flag.NewFlagSet("knowledge-reroute", flag.ExitOnError)
 	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
@@ -178,7 +225,7 @@ func runKnowledgeReroute(args []string) error {
 		MaxSplitDepth:  *maxSplitDepth,
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	res, err := pipeline.Reroute(ctx, sourcePath)

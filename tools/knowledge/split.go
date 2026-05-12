@@ -27,8 +27,14 @@ type llmSplitGroup struct {
 	QIDs     []string `json:"qids"`
 }
 
-// autoSplit 扫所有 pool，对超阈值的递归 split。
+// AutoSplit 扫所有 pool，对超阈值的递归 split。
 // 每次 split 完后再 walk 一次，捕获新生成的子 pool（可能也超阈值）。
+//
+// 公开版本：CLI 和 agent tool 都直接调它，不依赖 ingest 流程。
+func (p *Pipeline) AutoSplit(ctx context.Context) ([]SplitResult, error) {
+	return p.autoSplit(ctx)
+}
+
 func (p *Pipeline) autoSplit(ctx context.Context) ([]SplitResult, error) {
 	var all []SplitResult
 	visited := map[string]struct{}{}
@@ -137,6 +143,10 @@ func (p *Pipeline) splitOne(ctx context.Context, parentPath string) SplitResult 
 }
 
 // callSplitLLM 喂全部 qids + question 给 LLM，要求分组。
+//
+// split 单次调用比 ingest 慢得多：input 包含整个 pool 的 qid+question（可能 100+ 题，
+// 数千 token），output 包含完整分组结果。所以 split 单独用 240s timeout，不复用
+// ingest 的 LLMTimeoutSec（一般 90s）。
 func (p *Pipeline) callSplitLLM(ctx context.Context, parentPath string, items []PoolItem) ([]llmSplitGroup, error) {
 	system := buildSplitSystem(parentPath)
 	user := buildSplitUser(items)
@@ -146,12 +156,17 @@ func (p *Pipeline) callSplitLLM(ctx context.Context, parentPath string, items []
 		{Role: "user", Content: user},
 	}
 
+	splitTimeout := 240 * time.Second
+	if p.LLMTimeoutSec > 240 {
+		splitTimeout = time.Duration(p.LLMTimeoutSec) * time.Second
+	}
+
 	var lastErr error
 	for attempt := 1; attempt <= p.MaxRetries; attempt++ {
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
-		callCtx, cancel := context.WithTimeout(ctx, time.Duration(p.LLMTimeoutSec)*time.Second)
+		callCtx, cancel := context.WithTimeout(ctx, splitTimeout)
 		msg, err := p.LLM.Chat(callCtx, messages, nil)
 		cancel()
 		if err != nil {

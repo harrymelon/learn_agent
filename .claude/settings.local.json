@@ -35,7 +35,12 @@
       "Bash(/tmp/learn_agent_knowledge knowledge-tree *)",
       "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-reroute 其他)",
       "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-ingest --limit 100 --concurrency 1 --split-threshold 30)",
-      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-reroute \"服务端技术/系统设计/Elasticsearch原理与优化\")"
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-reroute \"服务端技术/系统设计/Elasticsearch原理与优化\")",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-ingest --limit 300 --concurrency 4 --split-threshold 30)",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-split --split-threshold 30)",
+      "Bash(awk '/\"path\":/{path=$0} /\"input_count\":/{cnt=$0} /\"err\":/{print path; print cnt; print $0}' /private/tmp/claude-501/-Users-xukangcheng-projects-agent-learn-agent/58e5b7f4-e0e3-48b8-a917-8329fca65214/tasks/bra5e5v2n.output)",
+      "Bash(echo \"exit $?\")",
+      "Read(//tmp/**)"
     ]
   }
 }
