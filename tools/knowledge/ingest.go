@@ -220,9 +220,8 @@ func buildExtractSystem(paths []PoolInfo) string {
 
 	sb.WriteString("\n【过滤规则】\n")
 	sb.WriteString("- 只收技术问题、知识点、面试经验条目；纯抱怨/抒情/打招呼跳过。\n")
-	sb.WriteString("- 自我介绍、项目深挖、谈薪等软技能内容归 /面试软技能/ 下相应路径。\n")
 	sb.WriteString("- 一段原文里同主题多次提到的同一题去重，只输出一次。\n")
-	sb.WriteString("- 实在归不到任何已知路径，输出 target_path 为『其他』。\n")
+	sb.WriteString("- 路径选择参考每个路径后面括号里的含义；实在归不到任何路径，target_path 写『其他』。\n")
 	return sb.String()
 }
 

@@ -49,9 +49,15 @@ func main() {
 				os.Exit(1)
 			}
 			return
+		case "knowledge-reroute":
+			if err := runKnowledgeReroute(os.Args[2:]); err != nil {
+				fmt.Println("knowledge-reroute 失败:", err)
+				os.Exit(1)
+			}
+			return
 		default:
 			fmt.Println("未知命令:", os.Args[1])
-			fmt.Println("可用命令: repl, serve, knowledge-ingest, knowledge-tree")
+			fmt.Println("可用命令: repl, serve, knowledge-ingest, knowledge-tree, knowledge-reroute")
 			return
 		}
 	}
@@ -146,6 +152,39 @@ func runKnowledgeIngest(args []string) error {
 		return err
 	}
 	return nil
+}
+
+func runKnowledgeReroute(args []string) error {
+	fs := flag.NewFlagSet("knowledge-reroute", flag.ExitOnError)
+	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
+	splitThreshold := fs.Int("split-threshold", 30, "重路由后的自动 split 阈值，0 表示不 split")
+	maxSplitDepth := fs.Int("max-split-depth", 6, "split 路径深度上限")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() < 1 {
+		return fmt.Errorf("用法: knowledge-reroute <source_path>，如 knowledge-reroute 其他")
+	}
+	sourcePath := fs.Arg(0)
+
+	pipeline := &knowledge.Pipeline{
+		LLM:            llm.NewDeepSeekClient(),
+		StateDir:       *stateDir,
+		TreeDir:        *treeDir,
+		LLMTimeoutSec:  90,
+		MaxRetries:     3,
+		SplitThreshold: *splitThreshold,
+		MaxSplitDepth:  *maxSplitDepth,
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer cancel()
+
+	res, err := pipeline.Reroute(ctx, sourcePath)
+	blob, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Println(string(blob))
+	return err
 }
 
 func runKnowledgeTree(args []string) error {

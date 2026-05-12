@@ -38,10 +38,10 @@ func (p *Pipeline) autoSplit(ctx context.Context) ([]SplitResult, error) {
 		if err != nil {
 			return all, err
 		}
-		// 找本轮要 split 的：超阈值 + 没访问过 + 深度未到上限
+		// 找本轮要 split 的：超阈值（深层放宽）+ 没访问过 + 深度未到上限
 		var todo []PoolInfo
 		for _, info := range paths {
-			if info.Count < p.SplitThreshold {
+			if info.Count < thresholdForDepth(p.SplitThreshold, pathDepth(info.Path)) {
 				continue
 			}
 			if _, ok := visited[info.Path]; ok {
@@ -209,6 +209,22 @@ func pathDepth(p string) int {
 		return 0
 	}
 	return strings.Count(p, "/") + 1
+}
+
+// thresholdForDepth 深层放宽：浅层（锁定 + 一次 split）保持 base，
+// 越深题量得越多才值得再拆。公式：base + max(0, depth-4) * 25。
+//
+//	depth 1-4: base
+//	depth 5:   base + 25
+//	depth 6:   base + 50
+//
+// 设计意图：深层 leaf 已经很专题，再硬拆未必能拆出有意义的子分组。
+func thresholdForDepth(base, depth int) int {
+	bonus := depth - 4
+	if bonus <= 0 {
+		return base
+	}
+	return base + bonus*25
 }
 
 // pathBaseName 路径最后一段（用于命名 split 后的 leaf 时避重）

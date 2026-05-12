@@ -32,7 +32,10 @@
       "Bash(echo '{\"ids\":[],\"updated_at\":\"\"}')",
       "Bash(rm -f /Users/xukangcheng/projects/agent/knowledge/_state/taxonomy.json)",
       "Bash(rm -rf /Users/xukangcheng/projects/agent/knowledge/tree/*)",
-      "Bash(/tmp/learn_agent_knowledge knowledge-tree *)"
+      "Bash(/tmp/learn_agent_knowledge knowledge-tree *)",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-reroute 其他)",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-ingest --limit 100 --concurrency 1 --split-threshold 30)",
+      "Bash(DEEPSEEK_API_KEY=\"sk-59339ef581784d60825b5555188784db\" /tmp/learn_agent_knowledge knowledge-reroute \"服务端技术/系统设计/Elasticsearch原理与优化\")"
     ]
   }
 }

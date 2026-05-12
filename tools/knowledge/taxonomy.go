@@ -37,6 +37,8 @@ func LockedTaxonomy() []Branch {
 						{Name: "关系型数据库", Hint: "MySQL/PostgreSQL/Oracle 等关系型数据库的索引、事务、锁、SQL、执行计划、主从复制等"},
 						{Name: "缓存", Hint: "Redis/Memcached/本地缓存等内存型存储，数据结构、持久化、过期策略、分布式锁、热 key 等"},
 						{Name: "消息队列", Hint: "Kafka/RocketMQ/RabbitMQ 等 MQ 的消费组、顺序消息、可靠投递、积压处理"},
+						{Name: "搜索引擎", Hint: "Elasticsearch/Solr/Lucene 等全文检索引擎，倒排索引、相关性评分、分词、聚合"},
+						{Name: "对象存储", Hint: "OSS/S3/MinIO 等对象存储，分片上传、签名、CDN、生命周期"},
 					},
 				},
 				{
@@ -48,16 +50,17 @@ func LockedTaxonomy() []Branch {
 					},
 				},
 				{Name: "分布式", Hint: "CAP、一致性算法、分布式事务、限流熔断、ID 生成、分库分表"},
-				{Name: "系统设计", Hint: "高并发系统设计、秒杀、Feed 流、IM、推荐等真实场景题"},
+				{Name: "系统设计", Hint: "『请设计一个 X 系统』类的开放设计题：秒杀、IM、Feed 流、消息推送、订单、推荐系统等。强调架构选型与权衡。注意：单点的中间件原理题不归这里，归对应中间件目录"},
 				{Name: "容器与编排", Hint: "Docker、Kubernetes、容器网络、镜像、调度"},
 				{Name: "可观测", Hint: "Metrics/Logging/Tracing、Prometheus、Grafana、OpenTelemetry"},
 				{
 					Name: "AI",
 					Hint: "AI 工程化方向，与服务端结合",
 					Children: []Branch{
-						{Name: "LLM", Hint: "大模型架构、Transformer、推理优化、量化、vLLM"},
+						{Name: "LLM", Hint: "大模型架构、Transformer、推理优化、量化、vLLM 等大模型本身的题"},
 						{Name: "Agent", Hint: "Agent 架构、规划、记忆、工具、Function Calling、MCP"},
 						{Name: "RAG", Hint: "检索增强、向量数据库、embedding、重排"},
+						{Name: "编程工具", Hint: "Cursor/Copilot/Claude Code/Skills 等 AI 编程工具的使用、最佳实践、生成代码 review"},
 					},
 				},
 			},
