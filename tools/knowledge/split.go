@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"learn_agent/model"
+	"learn_agent/process"
 )
 
 // SplitResult 一次 split 的报告。
@@ -37,11 +38,21 @@ func (p *Pipeline) AutoSplit(ctx context.Context) ([]SplitResult, error) {
 
 func (p *Pipeline) autoSplit(ctx context.Context) ([]SplitResult, error) {
 	var all []SplitResult
+	ctx, span := process.StartSpan(ctx, "workflow", "knowledge.split", map[string]any{
+		"split_threshold": p.SplitThreshold,
+		"max_depth":       p.MaxSplitDepth,
+	})
+	var spanErr error
+	defer func() {
+		span.End(spanErr, map[string]any{"splits": len(all)})
+	}()
+
 	visited := map[string]struct{}{}
 
 	for range 10 {
 		paths, err := WalkAllPaths(p.TreeDir)
 		if err != nil {
+			spanErr = err
 			return all, err
 		}
 		// 找本轮要 split 的：超阈值（深层放宽）+ 没访问过 + 深度未到上限
@@ -61,10 +72,28 @@ func (p *Pipeline) autoSplit(ctx context.Context) ([]SplitResult, error) {
 		if len(todo) == 0 {
 			break
 		}
+		process.Emit(ctx, "knowledge.split.scan", map[string]any{
+			"todo": len(todo),
+		})
 		for _, info := range todo {
 			visited[info.Path] = struct{}{}
-			res := p.splitOne(ctx, info.Path)
+			poolCtx, poolSpan := process.StartSpan(ctx, "item", "knowledge.split.pool", map[string]any{
+				"path":  info.Path,
+				"count": info.Count,
+			})
+			res := p.splitOne(poolCtx, info.Path)
 			all = append(all, res)
+			var err error
+			if res.Err != "" {
+				err = fmt.Errorf("%s", res.Err)
+			}
+			poolSpan.End(err, map[string]any{
+				"path":         info.Path,
+				"input_count":  res.InputCount,
+				"group_count":  res.GroupCount,
+				"moved_count":  res.MovedCount,
+				"remain_count": res.RemainCount,
+			})
 		}
 	}
 	return all, nil
@@ -147,7 +176,15 @@ func (p *Pipeline) splitOne(ctx context.Context, parentPath string) SplitResult 
 // split 单次调用比 ingest 慢得多：input 包含整个 pool 的 qid+question（可能 100+ 题，
 // 数千 token），output 包含完整分组结果。所以 split 单独用 240s timeout，不复用
 // ingest 的 LLMTimeoutSec（一般 90s）。
-func (p *Pipeline) callSplitLLM(ctx context.Context, parentPath string, items []PoolItem) ([]llmSplitGroup, error) {
+func (p *Pipeline) callSplitLLM(ctx context.Context, parentPath string, items []PoolItem) (groups []llmSplitGroup, err error) {
+	ctx, span := process.StartSpan(ctx, "llm", "knowledge.split.llm", map[string]any{
+		"path":  parentPath,
+		"count": len(items),
+	})
+	defer func() {
+		span.End(err, map[string]any{"groups": len(groups)})
+	}()
+
 	system := buildSplitSystem(parentPath)
 	user := buildSplitUser(items)
 
@@ -173,12 +210,12 @@ func (p *Pipeline) callSplitLLM(ctx context.Context, parentPath string, items []
 			lastErr = fmt.Errorf("attempt %d LLM 调用失败: %w", attempt, err)
 			continue
 		}
-		var groups []llmSplitGroup
-		if perr := unmarshalJSONArray(msg.Content, &groups); perr != nil {
+		var parsed []llmSplitGroup
+		if perr := unmarshalJSONArray(msg.Content, &parsed); perr != nil {
 			lastErr = fmt.Errorf("attempt %d 解析失败: %w (响应前 80 字: %q)", attempt, perr, capRunes(msg.Content, 80))
 			continue
 		}
-		return groups, nil
+		return parsed, nil
 	}
 	return nil, fmt.Errorf("split LLM 调用失败 (尝试 %d 次): %w", p.MaxRetries, lastErr)
 }
@@ -201,11 +238,14 @@ func buildSplitSystem(parentPath string) string {
 	sb.WriteString("\n\n")
 
 	sb.WriteString("【分组规则】\n")
-	sb.WriteString("- 每组目标 5-25 题。宁少分组（粗粒度合一起）也别每题一组。\n")
-	sb.WriteString("- leaf_name：朴素具体的知识点名（如『B+树原理』『索引失效场景』『主从复制』），不要营销词，不要太宽（『MySQL 杂项』）也不要太窄（『B+树高度计算』这种单题除非真的孤立）。\n")
+	sb.WriteString("- 先判断是否真的值得拆。若这些题更适合作为一个复习单元，直接输出 []。\n")
+	sb.WriteString("- 只有存在多个稳定大块子主题时才 split；不要为了凑目录把一个自然考点拆碎。\n")
+	sb.WriteString("- 每组目标 10-40 题，低于 8 题的小组通常不要单独成 leaf，除非它是明显独立且高频的考点。\n")
+	sb.WriteString("- 宁少分组、粗粒度合并，也不要把题拆成很多 3-8 题的小 leaf。\n")
+	sb.WriteString("- leaf_name：朴素具体的知识点名（如『B+树原理』『索引失效场景』『主从复制』），不用标点符号，不要营销词，不要太宽（『MySQL 杂项』）也不要太窄（『B+树高度计算』这种单题方向不要单独成组）。\n")
 	sb.WriteString("- 同一个 qid 不要出现在多组。\n")
 	sb.WriteString("- 如果某些 qid 你拿不准归哪组，不要硬塞，省略它，代码会留在父 pool 兜底。\n")
-	sb.WriteString("- 至少分 2 组（否则不需要 split），最多分 12 组。\n")
+	sb.WriteString("- 如果 split，至少分 2 组，最多分 8 组。\n")
 	return sb.String()
 }
 
@@ -226,16 +266,17 @@ func pathDepth(p string) int {
 	return strings.Count(p, "/") + 1
 }
 
-// thresholdForDepth 深层放宽：浅层（锁定 + 一次 split）保持 base，
-// 越深题量得越多才值得再拆。公式：base + max(0, depth-4) * 25。
+// thresholdForDepth 深层放宽：锁定 bucket 保持 base，
+// 进入自由 leaf 后题量得更多才值得再拆。公式：base + max(0, depth-3) * 25。
 //
-//	depth 1-4: base
-//	depth 5:   base + 25
-//	depth 6:   base + 50
+//	depth 1-3: base
+//	depth 4:   base + 25
+//	depth 5:   base + 50
+//	depth 6:   base + 75
 //
 // 设计意图：深层 leaf 已经很专题，再硬拆未必能拆出有意义的子分组。
 func thresholdForDepth(base, depth int) int {
-	bonus := depth - 4
+	bonus := depth - 3
 	if bonus <= 0 {
 		return base
 	}

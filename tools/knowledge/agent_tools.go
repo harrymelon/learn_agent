@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"learn_agent/model"
+	"learn_agent/process"
 )
 
 // Tools 把 knowledge 包内的能力暴露给 agent。
@@ -98,12 +99,35 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 
 				runCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
 				defer cancel()
+				localSink, err := process.NewLocalSink("")
+				if err != nil {
+					return "", err
+				}
+				runCtx, run := process.StartRun(runCtx, process.RunConfig{
+					Workflow:   "knowledge.ingest",
+					Entrypoint: "agent_tool",
+					Attrs: map[string]any{
+						"input":           input,
+						"records":         len(records),
+						"limit":           limit,
+						"concurrency":     concurrency,
+						"split_threshold": threshold,
+					},
+					Sinks: []process.Sink{localSink},
+				})
 
 				start := time.Now()
 				res, err := pipeline.IngestRecords(runCtx, state, records)
 				if res == nil {
 					res = &IngestResult{}
 				}
+				run.End(err, map[string]any{
+					"processed": res.Processed,
+					"skipped":   res.Skipped,
+					"failed":    res.Failed,
+					"questions": res.Questions,
+					"splits":    len(res.Splits),
+				})
 				blob, _ := json.MarshalIndent(map[string]any{
 					"input":          input,
 					"records_in_run": len(records),
@@ -113,6 +137,8 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 					"questions":      res.Questions,
 					"failed_ids":     res.FailedIDs,
 					"splits":         res.Splits,
+					"process_run_id": run.ID(),
+					"process_path":   localSink.Path(run.ID()),
 					"elapsed_sec":    time.Since(start).Seconds(),
 				}, "", "  ")
 				return string(blob), err
@@ -145,10 +171,25 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 					SplitThreshold: threshold,
 					MaxSplitDepth:  6,
 				}
-				splits, err := pipeline.AutoSplit(ctx)
+				localSink, err := process.NewLocalSink("")
+				if err != nil {
+					return "", err
+				}
+				runCtx, run := process.StartRun(ctx, process.RunConfig{
+					Workflow:   "knowledge.split",
+					Entrypoint: "agent_tool",
+					Attrs: map[string]any{
+						"split_threshold": threshold,
+					},
+					Sinks: []process.Sink{localSink},
+				})
+				splits, err := pipeline.AutoSplit(runCtx)
+				run.End(err, map[string]any{"splits": len(splits)})
 				blob, _ := json.MarshalIndent(map[string]any{
-					"splits":   splits,
-					"n_splits": len(splits),
+					"splits":         splits,
+					"n_splits":       len(splits),
+					"process_run_id": run.ID(),
+					"process_path":   localSink.Path(run.ID()),
 				}, "", "  ")
 				return string(blob), err
 			},
@@ -196,9 +237,32 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 				runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
 				defer cancel()
 
+				localSink, err := process.NewLocalSink("")
+				if err != nil {
+					return "", err
+				}
+				runCtx, run := process.StartRun(runCtx, process.RunConfig{
+					Workflow:   "knowledge.reroute",
+					Entrypoint: "agent_tool",
+					Attrs: map[string]any{
+						"source_path":     source,
+						"split_threshold": threshold,
+					},
+					Sinks: []process.Sink{localSink},
+				})
 				res, err := pipeline.Reroute(runCtx, source)
+				run.End(err, map[string]any{
+					"moved":  res.MovedCount,
+					"stayed": res.StayedCount,
+					"splits": len(res.Splits),
+				})
 				blob, _ := json.MarshalIndent(res, "", "  ")
-				return string(blob), err
+				var payload map[string]any
+				_ = json.Unmarshal(blob, &payload)
+				payload["process_run_id"] = run.ID()
+				payload["process_path"] = localSink.Path(run.ID())
+				out, _ := json.MarshalIndent(payload, "", "  ")
+				return string(out), err
 			},
 		},
 	}

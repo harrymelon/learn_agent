@@ -4,9 +4,11 @@
 
 ## 一句话项目目的
 
-把面经语料（`learn_agent/data/list_data_full.jsonl`，1778 条牛客原始 content）转成一个**自组织的主题知识库**：按主题树存储所有题目，结构由 LLM 在过程中决定。
+把面经语料（`learn_agent/data/list_data_full.jsonl`，1778 条牛客原始 content）转成一个**自组织的主题题库**：按主题树存储所有面试问题，结构由 LLM 在过程中决定。
 
 不是 RAG（不响应实时查询），是**离线全量**建索引。最终产物会落在 `/Users/xukangcheng/projects/agent/knowledge/`（独立 git 仓，跟 learn_agent 平级）。
+
+当前核心产物就是 `questions.jsonl`：题目本身既是索引，也是后续让 LLM 临时生成复习路径、问答、讲解版本的输入。不要再默认给每个 leaf 生成固定描述/固定答案；那类内容应按用户当次问题动态生成。
 
 ## 三阶段数据流
 
@@ -19,7 +21,9 @@ reroute:  某个已存在 pool 路由不准 → 给 LLM 重判 target_path → �
 设计要点：
 - LLM **只做语义判断**（哪个题归哪、怎么分组）
 - 代码做**所有文件操作**（建目录、移文件、维护 state）
-- `questions.jsonl` 是 ground truth，markdown / 学习路径之类是衍生产物（暂未实现）
+- `questions.jsonl` 是 ground truth，markdown / 学习路径 / 答案讲解都是衍生产物
+- tree 只需要给题目提供足够好的领域和相关性边界，不追求无限细分
+- 长任务进度走项目级 `process` trace，不在 knowledge 内自建 progress 机制
 
 ## 数据布局
 
@@ -115,6 +119,7 @@ DEEPSEEK_API_KEY="sk-..." /tmp/learn_agent_knowledge knowledge-ingest \
 - 并行 4 时单 record ≈ 5-10s
 - 100 条 ≈ 5-10 分钟
 - ingest 完会**自动跑 autoSplit**（串行处理所有超阈值 pool）
+- CLI 入口会把 process trace 写到 `data/process/events/<run_id>.jsonl`
 
 ### knowledge-split
 独立 split，扫所有 pool，对超阈值的逐个 split。用于 ingest 漏拆 / 阈值调整后补 split。
@@ -127,6 +132,7 @@ DEEPSEEK_API_KEY="sk-..." /tmp/learn_agent_knowledge knowledge-split \
 实际表现：
 - 一次 split LLM 调用 30-240s（pool 大小决定）
 - 串行执行，可能跑十几分钟
+- CLI 入口会把每个 pool split 的 span 写到 `data/process/events/<run_id>.jsonl`
 
 ### knowledge-reroute
 把指定 pool 重新路由到当前 taxonomy。修路由错。
@@ -166,6 +172,7 @@ reroute 后：
 3. **看新状态**：再次 `knowledge-tree`
 4. **找问题**（人或 agent 决策）：
    - **重复 leaf**：如 `锁机制 (4)` vs `锁机制：syn... (60+ 含子级)`，reroute 小的进大的
+   - **小 leaf**：`knowledge-tree` 的 `[audit]` 会列出题数很少、同级明显更大的 leaf，优先人工判断是否合并
    - **明显错位**：发现某 pool 装错内容，reroute 整个 pool
    - **父 pool 兜底散题**：父 pool 题数还有 5-20，子 leaf 已经建好 → reroute 让 LLM 重新挑子 leaf
    - **跨主题失败**：`其他/` 下的子分组没合适 taxonomy 容纳，可考虑加二级
@@ -191,6 +198,7 @@ reroute 后：
 4. **并行 ingest 时 catalog 滞后**：concurrency > 1 时所有 worker 共享 batch 开始时的 catalog 快照。新 leaf 同 batch 内其他 worker 看不见。结果是同名 leaf 可能略漂，但锁定 taxonomy 兜底，不致命。串行 (`concurrency=1`) 不会有此问题但慢 4 倍。
 5. **DeepSeek 偶发返回非 JSON**：已有 3 次 retry + 容错解析（剥 markdown 围栏、找 [] 范围）。如果连续多次失败可能是 prompt 触发了模型的某种"解释欲"。重启即可。
 6. **reroute 后空目录**：reroute 把题全搬走后，源 questions.jsonl 变空，但目录还在。代码不自动删，需要 `rm -rf` 手动清理。
+7. **trace 只是观测层**：`process` 记录 run/span/event，不参与 split/reroute 业务决策。不要在 knowledge 里直接写专用日志。
 
 ## 当前状态（写本文档时）
 
@@ -208,12 +216,15 @@ tools/knowledge/
   normalize.go         content_preview 清洗 + 候选行切分
   pool.go              questions.jsonl I/O + tree walk
   ingest.go            extract + route，单条 content 一次 LLM
-  split.go             大 pool 分组拆分，单 pool 一次 LLM
+  split.go             大 pool 分组拆分，单 pool 一次 LLM，深层 split 偏保守
   reroute.go           重路由单 pool，一次 LLM
   state.go             processed_ids 持久化
   render.go            knowledge-tree 渲染
+  cli.go               knowledge CLI adapter，创建 process run + sink
   agent_tools.go       agent tool wrapper（4 个 tool）
 ```
+
+通用 trace 设计见 `docs/process-trace.md`。knowledge 只发 `knowledge.ingest.*` / `knowledge.split.*` / `knowledge.reroute.*` 事件，事件落盘和展示由外层 sink 决定。
 
 main.go 里注册了 4 个 CLI 子命令（`knowledge-ingest` / `knowledge-tree` / `knowledge-split` / `knowledge-reroute`）和 `repl` 用的 agent。
 

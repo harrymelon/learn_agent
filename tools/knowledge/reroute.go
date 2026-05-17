@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"learn_agent/model"
+	"learn_agent/process"
 )
 
 // RerouteResult 一次 reroute 的报告。
@@ -33,8 +34,20 @@ type rerouteDecision struct {
 //  2. 喂给 LLM 当前 taxonomy + 已存在路径，要求每题给新 target_path
 //  3. 把题搬到新 pool（如果 target == source 就保留原地）
 //  4. 触发自动 split（reroute 完可能某 pool 涨过阈值）
-func (p *Pipeline) Reroute(ctx context.Context, sourcePath string) (RerouteResult, error) {
-	res := RerouteResult{SourcePath: sourcePath, Moves: map[string]int{}}
+func (p *Pipeline) Reroute(ctx context.Context, sourcePath string) (res RerouteResult, err error) {
+	ctx, span := process.StartSpan(ctx, "workflow", "knowledge.reroute", map[string]any{
+		"source_path": sourcePath,
+	})
+	defer func() {
+		span.End(err, map[string]any{
+			"input_count":  res.InputCount,
+			"moved_count":  res.MovedCount,
+			"stayed_count": res.StayedCount,
+			"splits":       len(res.Splits),
+		})
+	}()
+
+	res = RerouteResult{SourcePath: sourcePath, Moves: map[string]int{}}
 
 	items, err := LoadPool(p.TreeDir, sourcePath)
 	if err != nil {
@@ -103,7 +116,15 @@ func (p *Pipeline) Reroute(ctx context.Context, sourcePath string) (RerouteResul
 	return res, nil
 }
 
-func (p *Pipeline) callRerouteLLM(ctx context.Context, items []PoolItem, paths []PoolInfo) ([]rerouteDecision, error) {
+func (p *Pipeline) callRerouteLLM(ctx context.Context, items []PoolItem, paths []PoolInfo) (decisions []rerouteDecision, err error) {
+	ctx, span := process.StartSpan(ctx, "llm", "knowledge.reroute.llm", map[string]any{
+		"items":         len(items),
+		"catalog_paths": len(paths),
+	})
+	defer func() {
+		span.End(err, map[string]any{"decisions": len(decisions)})
+	}()
+
 	system := buildRerouteSystem(paths)
 	user := buildRerouteUser(items)
 

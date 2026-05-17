@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"learn_agent/model"
+	"learn_agent/process"
 )
 
 // LLMClient 复用 interview 那边的形态，独立定义避免 import cycle。
@@ -60,7 +61,7 @@ type extracted struct {
 //  4. 写 pool（{tree}/{target_path}/questions.jsonl 追加）
 //  5. ingest 全部完成后，扫所有 pool，对超阈值的逐个 split（递归）
 //  6. flush state
-func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []RawRecord) (*IngestResult, error) {
+func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []RawRecord) (result *IngestResult, err error) {
 	if p.Concurrency <= 0 {
 		p.Concurrency = 1
 	}
@@ -74,7 +75,24 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 		p.MaxSplitDepth = 6
 	}
 
-	result := &IngestResult{}
+	ctx, span := process.StartSpan(ctx, "workflow", "knowledge.ingest", map[string]any{
+		"records":         len(records),
+		"concurrency":     p.Concurrency,
+		"split_threshold": p.SplitThreshold,
+	})
+	defer func() {
+		attrs := map[string]any{}
+		if result != nil {
+			attrs["processed"] = result.Processed
+			attrs["skipped"] = result.Skipped
+			attrs["failed"] = result.Failed
+			attrs["questions"] = result.Questions
+			attrs["splits"] = len(result.Splits)
+		}
+		span.End(err, attrs)
+	}()
+
+	result = &IngestResult{}
 
 	// 先 walk 一次拿初始 catalog（concurrency>1 时所有 worker 共享，省 IO）。
 	// 串行模式（concurrency=1）每次刷新，让新 leaf 立刻被下一条看到。
@@ -93,12 +111,24 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 		}
 		if state.IsProcessed(rec.ContentID) {
 			result.Skipped++
+			process.Emit(ctx, "knowledge.ingest.record_skipped", map[string]any{
+				"content_id": rec.ContentID,
+				"reason":     "processed",
+				"done":       result.Processed + result.Skipped + result.Failed,
+				"total":      len(records),
+			})
 			continue
 		}
 		lines := SplitToCandidateLines(rec.ContentPreview)
 		if len(lines) == 0 {
 			state.MarkProcessed(rec.ContentID)
 			result.Skipped++
+			process.Emit(ctx, "knowledge.ingest.record_skipped", map[string]any{
+				"content_id": rec.ContentID,
+				"reason":     "no_candidate_lines",
+				"done":       result.Processed + result.Skipped + result.Failed,
+				"total":      len(records),
+			})
 			continue
 		}
 
@@ -114,14 +144,25 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 				paths, _ = WalkAllPaths(p.TreeDir)
 			}
 
-			items, err := p.extractAndRoute(ctx, rec, lines, paths)
+			recordCtx, recordSpan := process.StartSpan(ctx, "item", "knowledge.ingest.record", map[string]any{
+				"content_id":      rec.ContentID,
+				"title":           rec.Title,
+				"candidate_lines": len(lines),
+			})
+
+			items, recErr := p.extractAndRoute(recordCtx, rec, lines, paths)
 
 			mu.Lock()
 			defer mu.Unlock()
 
-			if err != nil {
+			if recErr != nil {
 				result.Failed++
 				result.FailedIDs = append(result.FailedIDs, rec.ContentID)
+				recordSpan.End(recErr, map[string]any{
+					"status": "failed",
+					"done":   result.Processed + result.Skipped + result.Failed,
+					"total":  len(records),
+				})
 				return
 			}
 
@@ -142,6 +183,12 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 				if err := AppendToPool(p.TreeDir, path, batch); err != nil {
 					result.Failed++
 					result.FailedIDs = append(result.FailedIDs, rec.ContentID)
+					recordSpan.End(err, map[string]any{
+						"status":    "failed",
+						"questions": result.Questions,
+						"done":      result.Processed + result.Skipped + result.Failed,
+						"total":     len(records),
+					})
 					return
 				}
 				result.Questions += len(batch)
@@ -149,6 +196,12 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 			state.MarkProcessed(rec.ContentID)
 			result.Processed++
 			_ = state.Flush()
+			recordSpan.End(nil, map[string]any{
+				"status":    "processed",
+				"questions": len(items),
+				"done":      result.Processed + result.Skipped + result.Failed,
+				"total":     len(records),
+			})
 		}(rec, lines)
 	}
 	wg.Wait()
@@ -167,7 +220,16 @@ func (p *Pipeline) IngestRecords(ctx context.Context, state *State, records []Ra
 
 // extractAndRoute 对一条 content 调一次 LLM。
 // 返回 [{question, target_path}]。
-func (p *Pipeline) extractAndRoute(ctx context.Context, rec RawRecord, lines []string, paths []PoolInfo) ([]extracted, error) {
+func (p *Pipeline) extractAndRoute(ctx context.Context, rec RawRecord, lines []string, paths []PoolInfo) (out []extracted, err error) {
+	ctx, span := process.StartSpan(ctx, "llm", "knowledge.extract_route.llm", map[string]any{
+		"content_id":      rec.ContentID,
+		"candidate_lines": len(lines),
+		"catalog_paths":   len(paths),
+	})
+	defer func() {
+		span.End(err, map[string]any{"questions": len(out)})
+	}()
+
 	system := buildExtractSystem(paths)
 	user := buildExtractUser(rec, lines)
 

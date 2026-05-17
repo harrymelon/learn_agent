@@ -34,8 +34,8 @@ func LockedTaxonomy() []Branch {
 					Name: "中间件",
 					Hint: "服务端常用中间件，按能力分类",
 					Children: []Branch{
-						{Name: "关系型数据库", Hint: "MySQL/PostgreSQL/Oracle 等关系型数据库的索引、事务、锁、SQL、执行计划、主从复制等"},
-						{Name: "缓存", Hint: "Redis/Memcached/本地缓存等内存型存储，数据结构、持久化、过期策略、分布式锁、热 key 等"},
+						{Name: "关系型数据库", Hint: "MySQL/PostgreSQL/Oracle 等关系型数据库的索引、事务、锁、SQL、执行计划、主从复制、分库分表、分片键、分片路由与 ShardingSphere 等"},
+						{Name: "缓存", Hint: "Redis/Memcached/本地缓存等内存型存储，数据结构、持久化、过期策略、热 key、缓存穿透/击穿/雪崩、基于 Redis/Redisson 的分布式锁等"},
 						{Name: "消息队列", Hint: "Kafka/RocketMQ/RabbitMQ 等 MQ 的消费组、顺序消息、可靠投递、积压处理"},
 						{Name: "搜索引擎", Hint: "Elasticsearch/Solr/Lucene 等全文检索引擎，倒排索引、相关性评分、分词、聚合"},
 						{Name: "对象存储", Hint: "OSS/S3/MinIO 等对象存储，分片上传、签名、CDN、生命周期"},
@@ -49,8 +49,8 @@ func LockedTaxonomy() []Branch {
 						{Name: "网络", Hint: "TCP/IP、HTTP、HTTPS、DNS、Socket、网络模型"},
 					},
 				},
-				{Name: "分布式", Hint: "CAP、一致性算法、分布式事务、限流熔断、ID 生成、分库分表"},
-				{Name: "系统设计", Hint: "『请设计一个 X 系统』类的开放设计题：秒杀、IM、Feed 流、消息推送、订单、推荐系统等。强调架构选型与权衡。注意：单点的中间件原理题不归这里，归对应中间件目录"},
+				{Name: "分布式", Hint: "跨服务/跨节点的通用分布式理论与治理：CAP、一致性算法、分布式事务、服务注册发现、限流熔断、全局 ID、ZooKeeper/etcd/Chubby 类协调系统。注意：MySQL 分库分表归关系型数据库；Redis 分布式锁归缓存"},
+				{Name: "系统设计", Hint: "『请完整设计一个 X 系统』类开放题：秒杀、IM、Feed 流、消息推送、订单、推荐系统等，要求覆盖需求、容量、模块拆分、数据模型、接口、存储、中间件、扩展性与权衡。注意：项目经历中的单个模块/技术方案归项目深挖；单点中间件原理或用法归对应中间件目录；分布式通用理论归分布式"},
 				{Name: "容器与编排", Hint: "Docker、Kubernetes、容器网络、镜像、调度"},
 				{Name: "可观测", Hint: "Metrics/Logging/Tracing、Prometheus、Grafana、OpenTelemetry"},
 				{
