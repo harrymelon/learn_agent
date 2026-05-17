@@ -22,6 +22,13 @@ func main() {
 	defer agentService.Shutdown()
 
 	if len(os.Args) > 1 {
+		if knowledge.IsCLICommand(os.Args[1]) {
+			if err := knowledge.RunCLI(os.Args[1:], llm.NewDeepSeekClient()); err != nil {
+				fmt.Println("knowledge 命令失败:", err)
+				os.Exit(1)
+			}
+			return
+		}
 		switch os.Args[1] {
 		case "serve":
 			if err := runHTTPServer(agentService); err != nil {
@@ -31,30 +38,6 @@ func main() {
 		case "repl":
 			if err := runCLI(agentService); err != nil {
 				fmt.Println("CLI 执行失败:", err)
-			}
-			return
-		case "knowledge-ingest":
-			if err := knowledge.RunIngestCLI(os.Args[2:], llm.NewDeepSeekClient()); err != nil {
-				fmt.Println("knowledge-ingest 失败:", err)
-				os.Exit(1)
-			}
-			return
-		case "knowledge-tree":
-			if err := knowledge.RunTreeCLI(os.Args[2:]); err != nil {
-				fmt.Println("knowledge-tree 失败:", err)
-				os.Exit(1)
-			}
-			return
-		case "knowledge-reroute":
-			if err := knowledge.RunRerouteCLI(os.Args[2:], llm.NewDeepSeekClient()); err != nil {
-				fmt.Println("knowledge-reroute 失败:", err)
-				os.Exit(1)
-			}
-			return
-		case "knowledge-split":
-			if err := knowledge.RunSplitCLI(os.Args[2:], llm.NewDeepSeekClient()); err != nil {
-				fmt.Println("knowledge-split 失败:", err)
-				os.Exit(1)
 			}
 			return
 		default:

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -282,8 +283,20 @@ func buildExtractSystem(paths []PoolInfo) string {
 	sb.WriteString("- question: 改写为完整问句或知识点短语（如『MySQL 的 B+ 树为什么不用 B 树』），保留原信息，去口水。\n")
 	sb.WriteString("- target_path: 必须从下面【可选路径】里精确选一个，字符不可改动。\n\n")
 
-	sb.WriteString("【可选路径 = 锁定父路径 + 当前已存在的具体路径】\n")
-	sb.WriteString("锁定父路径（题目找不到更具体路径时挂这里）：\n")
+	sb.WriteString("【路由规则】\n")
+	sb.WriteString("- 先看【当前已存在的具体路径】，如果题目命中某个更细 leaf，必须直接选那个 leaf。\n")
+	sb.WriteString("- 不要为了省事挂到 Java、算法与数据结构、项目深挖这类父级；只有确实没有合适子路径时才挂父级兜底。\n")
+	sb.WriteString("- split 是后续治理兜底，不是主路由。你现在能判断到子节点，就直接放到子节点。\n\n")
+
+	if len(paths) > 0 {
+		sb.WriteString("【当前已存在的具体路径（优先选择）】\n")
+		for _, info := range routeCatalog(paths, 350) {
+			fmt.Fprintf(&sb, "- %s （已有 %d 题）\n", info.Path, info.Count)
+		}
+		sb.WriteString("\n")
+	}
+
+	sb.WriteString("【锁定父路径（找不到合适具体路径时才用）】\n")
 	for _, p := range LeafBuckets() {
 		hint := HintForPath(p)
 		sb.WriteString("- ")
@@ -295,19 +308,36 @@ func buildExtractSystem(paths []PoolInfo) string {
 		sb.WriteString("\n")
 	}
 
-	if len(paths) > 0 {
-		sb.WriteString("\n当前已存在的具体路径（题目命中时优先选这些）：\n")
-		limit := min(len(paths), 200)
-		for _, info := range paths[:limit] {
-			fmt.Fprintf(&sb, "- %s （已有 %d 题）\n", info.Path, info.Count)
-		}
-	}
-
 	sb.WriteString("\n【过滤规则】\n")
 	sb.WriteString("- 只收技术问题、知识点、面试经验条目；纯抱怨/抒情/打招呼跳过。\n")
 	sb.WriteString("- 一段原文里同主题多次提到的同一题去重，只输出一次。\n")
 	sb.WriteString("- 路径选择参考每个路径后面括号里的含义；实在归不到任何路径，target_path 写『其他』。\n")
 	return sb.String()
+}
+
+func routeCatalog(paths []PoolInfo, limit int) []PoolInfo {
+	out := make([]PoolInfo, 0, len(paths))
+	for _, info := range paths {
+		if info.Path == "." || info.Path == "" {
+			continue
+		}
+		out = append(out, info)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		di := pathDepth(out[i].Path)
+		dj := pathDepth(out[j].Path)
+		if di != dj {
+			return di > dj
+		}
+		if out[i].Count != out[j].Count {
+			return out[i].Count > out[j].Count
+		}
+		return out[i].Path < out[j].Path
+	})
+	if limit > 0 && len(out) > limit {
+		out = out[:limit]
+	}
+	return out
 }
 
 func buildExtractUser(rec RawRecord, lines []string) string {

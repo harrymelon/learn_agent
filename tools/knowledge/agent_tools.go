@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"learn_agent/model"
-	"learn_agent/process"
 )
 
 // Tools 把 knowledge 包内的能力暴露给 agent。
@@ -73,73 +72,36 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 				concurrency := asIntDefault(args, "concurrency", 4)
 				threshold := asIntDefault(args, "split_threshold", 30)
 
-				records, err := ReadRawJSONL(input)
-				if err != nil {
-					return "", err
-				}
-				if limit > 0 && limit < len(records) {
-					records = records[:limit]
-				}
-
-				state, err := NewState(stateDir)
-				if err != nil {
-					return "", err
-				}
-
-				pipeline := &Pipeline{
-					LLM:            llm,
-					StateDir:       stateDir,
-					TreeDir:        treeDir,
+				out, err := RunIngestWorkflow(ctx, WorkflowConfig{
+					LLM:      llm,
+					StateDir: stateDir,
+					TreeDir:  treeDir,
+				}, IngestOptions{
+					Input:          input,
+					Limit:          limit,
 					Concurrency:    concurrency,
-					LLMTimeoutSec:  90,
-					MaxRetries:     3,
 					SplitThreshold: threshold,
 					MaxSplitDepth:  6,
-				}
-
-				runCtx, cancel := context.WithTimeout(ctx, 2*time.Hour)
-				defer cancel()
-				localSink, err := process.NewLocalSink("")
-				if err != nil {
-					return "", err
-				}
-				runCtx, run := process.StartRun(runCtx, process.RunConfig{
-					Workflow:   "knowledge.ingest",
+				}, ProcessOptions{
 					Entrypoint: "agent_tool",
-					Attrs: map[string]any{
-						"input":           input,
-						"records":         len(records),
-						"limit":           limit,
-						"concurrency":     concurrency,
-						"split_threshold": threshold,
-					},
-					Sinks: []process.Sink{localSink},
+					Timeout:    2 * time.Hour,
 				})
-
-				start := time.Now()
-				res, err := pipeline.IngestRecords(runCtx, state, records)
+				res := out.Result
 				if res == nil {
 					res = &IngestResult{}
 				}
-				run.End(err, map[string]any{
-					"processed": res.Processed,
-					"skipped":   res.Skipped,
-					"failed":    res.Failed,
-					"questions": res.Questions,
-					"splits":    len(res.Splits),
-				})
 				blob, _ := json.MarshalIndent(map[string]any{
 					"input":          input,
-					"records_in_run": len(records),
+					"records_in_run": out.Records,
 					"processed":      res.Processed,
 					"skipped":        res.Skipped,
 					"failed":         res.Failed,
 					"questions":      res.Questions,
 					"failed_ids":     res.FailedIDs,
 					"splits":         res.Splits,
-					"process_run_id": run.ID(),
-					"process_path":   localSink.Path(run.ID()),
-					"elapsed_sec":    time.Since(start).Seconds(),
+					"process_run_id": out.ProcessID,
+					"process_path":   out.ProcessPath,
+					"elapsed_sec":    out.ElapsedSec,
 				}, "", "  ")
 				return string(blob), err
 			},
@@ -162,34 +124,20 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 			},
 			Handler: func(ctx context.Context, args map[string]any) (string, error) {
 				threshold := asIntDefault(args, "split_threshold", 30)
-				pipeline := &Pipeline{
-					LLM:            llm,
-					StateDir:       stateDir,
-					TreeDir:        treeDir,
-					LLMTimeoutSec:  90,
-					MaxRetries:     3,
+				out, err := RunSplitWorkflow(ctx, WorkflowConfig{
+					LLM:      llm,
+					StateDir: stateDir,
+					TreeDir:  treeDir,
+				}, SplitOptions{
 					SplitThreshold: threshold,
 					MaxSplitDepth:  6,
-				}
-				localSink, err := process.NewLocalSink("")
-				if err != nil {
-					return "", err
-				}
-				runCtx, run := process.StartRun(ctx, process.RunConfig{
-					Workflow:   "knowledge.split",
-					Entrypoint: "agent_tool",
-					Attrs: map[string]any{
-						"split_threshold": threshold,
-					},
-					Sinks: []process.Sink{localSink},
-				})
-				splits, err := pipeline.AutoSplit(runCtx)
-				run.End(err, map[string]any{"splits": len(splits)})
+				}, ProcessOptions{Entrypoint: "agent_tool"})
 				blob, _ := json.MarshalIndent(map[string]any{
-					"splits":         splits,
-					"n_splits":       len(splits),
-					"process_run_id": run.ID(),
-					"process_path":   localSink.Path(run.ID()),
+					"splits":         out.Splits,
+					"n_splits":       out.Count,
+					"process_run_id": out.ProcessID,
+					"process_path":   out.ProcessPath,
+					"elapsed_sec":    out.ElapsedSec,
 				}, "", "  ")
 				return string(blob), err
 			},
@@ -224,45 +172,26 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 				}
 				threshold := asIntDefault(args, "split_threshold", 30)
 
-				pipeline := &Pipeline{
-					LLM:            llm,
-					StateDir:       stateDir,
-					TreeDir:        treeDir,
-					LLMTimeoutSec:  90,
-					MaxRetries:     3,
+				out, err := RunRerouteWorkflow(ctx, WorkflowConfig{
+					LLM:      llm,
+					StateDir: stateDir,
+					TreeDir:  treeDir,
+				}, RerouteOptions{
+					SourcePath:     source,
 					SplitThreshold: threshold,
 					MaxSplitDepth:  6,
-				}
-
-				runCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-				defer cancel()
-
-				localSink, err := process.NewLocalSink("")
-				if err != nil {
-					return "", err
-				}
-				runCtx, run := process.StartRun(runCtx, process.RunConfig{
-					Workflow:   "knowledge.reroute",
+				}, ProcessOptions{
 					Entrypoint: "agent_tool",
-					Attrs: map[string]any{
-						"source_path":     source,
-						"split_threshold": threshold,
-					},
-					Sinks: []process.Sink{localSink},
+					Timeout:    10 * time.Minute,
 				})
-				res, err := pipeline.Reroute(runCtx, source)
-				run.End(err, map[string]any{
-					"moved":  res.MovedCount,
-					"stayed": res.StayedCount,
-					"splits": len(res.Splits),
-				})
-				blob, _ := json.MarshalIndent(res, "", "  ")
+				blob, _ := json.MarshalIndent(out.Result, "", "  ")
 				var payload map[string]any
 				_ = json.Unmarshal(blob, &payload)
-				payload["process_run_id"] = run.ID()
-				payload["process_path"] = localSink.Path(run.ID())
-				out, _ := json.MarshalIndent(payload, "", "  ")
-				return string(out), err
+				payload["process_run_id"] = out.ProcessID
+				payload["process_path"] = out.ProcessPath
+				payload["elapsed_sec"] = out.ElapsedSec
+				resultBytes, _ := json.MarshalIndent(payload, "", "  ")
+				return string(resultBytes), err
 			},
 		},
 	}

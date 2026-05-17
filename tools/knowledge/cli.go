@@ -5,12 +5,42 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	"strings"
 	"time"
-
-	"learn_agent/process"
 )
 
-func RunIngestCLI(args []string, llmClient LLMClient) (err error) {
+func IsCLICommand(name string) bool {
+	switch name {
+	case "knowledge-ingest", "knowledge-tree", "knowledge-reroute", "knowledge-split":
+		return true
+	default:
+		return false
+	}
+}
+
+func RunCLI(args []string, llmClient LLMClient) error {
+	if len(args) == 0 {
+		return fmt.Errorf("用法: knowledge <ingest|tree|reroute|split> ...")
+	}
+	cmd := args[0]
+	if strings.HasPrefix(cmd, "knowledge-") {
+		cmd = strings.TrimPrefix(cmd, "knowledge-")
+	}
+	switch cmd {
+	case "ingest":
+		return RunIngestCLI(args[1:], llmClient)
+	case "tree":
+		return RunTreeCLI(args[1:])
+	case "reroute":
+		return RunRerouteCLI(args[1:], llmClient)
+	case "split":
+		return RunSplitCLI(args[1:], llmClient)
+	default:
+		return fmt.Errorf("未知 knowledge 命令: %s", args[0])
+	}
+}
+
+func RunIngestCLI(args []string, llmClient LLMClient) error {
 	fs := flag.NewFlagSet("knowledge-ingest", flag.ContinueOnError)
 	input := fs.String("input", "data/list_data_full.jsonl", "raw jsonl 输入路径")
 	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
@@ -23,14 +53,6 @@ func RunIngestCLI(args []string, llmClient LLMClient) (err error) {
 		return err
 	}
 
-	var result *IngestResult
-	var run *process.Run
-	defer func() {
-		if run != nil {
-			run.End(err, ingestRunAttrs(result))
-		}
-	}()
-
 	records, err := ReadRawJSONL(*input)
 	if err != nil {
 		return err
@@ -38,55 +60,33 @@ func RunIngestCLI(args []string, llmClient LLMClient) (err error) {
 	fmt.Printf("[ingest] 读到 %d 条 raw record\n", len(records))
 
 	if *limit > 0 && *limit < len(records) {
-		records = records[:*limit]
 		fmt.Printf("[ingest] 裁剪到前 %d 条\n", *limit)
 	}
 
-	state, err := NewState(*stateDir)
-	if err != nil {
-		return err
-	}
-
-	localSink, err := process.NewLocalSink("")
-	if err != nil {
-		return err
-	}
-	ctx, run := process.StartRun(context.Background(), process.RunConfig{
-		Workflow:   "knowledge.ingest",
-		Entrypoint: "cli",
-		Attrs: map[string]any{
-			"input":           *input,
-			"records":         len(records),
-			"limit":           *limit,
-			"concurrency":     *concurrency,
-			"split_threshold": *splitThreshold,
-			"max_split_depth": *maxSplitDepth,
-		},
-		Sinks: []process.Sink{
-			localSink,
-			process.NewConsoleSink(),
-		},
-	})
-	fmt.Printf("[process] run_id=%s events=%s\n", run.ID(), localSink.Path(run.ID()))
-
-	pipeline := &Pipeline{
-		LLM:            llmClient,
-		StateDir:       *stateDir,
-		TreeDir:        *treeDir,
+	start := time.Now()
+	out, err := RunIngestWorkflow(context.Background(), WorkflowConfig{
+		LLM:      llmClient,
+		StateDir: *stateDir,
+		TreeDir:  *treeDir,
+	}, IngestOptions{
+		Input:          *input,
+		Limit:          *limit,
 		Concurrency:    *concurrency,
-		LLMTimeoutSec:  90,
-		MaxRetries:     3,
 		SplitThreshold: *splitThreshold,
 		MaxSplitDepth:  *maxSplitDepth,
+	}, ProcessOptions{
+		Entrypoint: "cli",
+		Console:    true,
+	})
+	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
+	printIngestResult(out.Result, time.Since(start))
+	if err != nil {
+		return err
 	}
-
-	start := time.Now()
-	result, err = pipeline.IngestRecords(ctx, state, records)
-	printIngestResult(result, time.Since(start))
-	return err
+	return nil
 }
 
-func RunSplitCLI(args []string, llmClient LLMClient) (err error) {
+func RunSplitCLI(args []string, llmClient LLMClient) error {
 	fs := flag.NewFlagSet("knowledge-split", flag.ContinueOnError)
 	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
 	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
@@ -96,48 +96,22 @@ func RunSplitCLI(args []string, llmClient LLMClient) (err error) {
 		return err
 	}
 
-	var splits []SplitResult
-	var run *process.Run
-	defer func() {
-		if run != nil {
-			run.End(err, map[string]any{"splits": len(splits)})
-		}
-	}()
-
-	localSink, err := process.NewLocalSink("")
-	if err != nil {
-		return err
-	}
-	ctx, run := process.StartRun(context.Background(), process.RunConfig{
-		Workflow:   "knowledge.split",
-		Entrypoint: "cli",
-		Attrs: map[string]any{
-			"split_threshold": *splitThreshold,
-			"max_split_depth": *maxSplitDepth,
-		},
-		Sinks: []process.Sink{
-			localSink,
-			process.NewConsoleSink(),
-		},
-	})
-	fmt.Printf("[process] run_id=%s events=%s\n", run.ID(), localSink.Path(run.ID()))
-
-	pipeline := &Pipeline{
-		LLM:            llmClient,
-		StateDir:       *stateDir,
-		TreeDir:        *treeDir,
-		LLMTimeoutSec:  90,
-		MaxRetries:     3,
+	out, err := RunSplitWorkflow(context.Background(), WorkflowConfig{
+		LLM:      llmClient,
+		StateDir: *stateDir,
+		TreeDir:  *treeDir,
+	}, SplitOptions{
 		SplitThreshold: *splitThreshold,
 		MaxSplitDepth:  *maxSplitDepth,
-	}
-
-	start := time.Now()
-	splits, err = pipeline.AutoSplit(ctx)
+	}, ProcessOptions{
+		Entrypoint: "cli",
+		Console:    true,
+	})
+	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
 	blob, _ := json.MarshalIndent(map[string]any{
-		"splits":      splits,
-		"n_splits":    len(splits),
-		"elapsed_sec": time.Since(start).Seconds(),
+		"splits":      out.Splits,
+		"n_splits":    out.Count,
+		"elapsed_sec": out.ElapsedSec,
 	}, "", "  ")
 	fmt.Println(string(blob))
 	return err
@@ -156,42 +130,20 @@ func RunRerouteCLI(args []string, llmClient LLMClient) error {
 		return fmt.Errorf("用法: knowledge-reroute <source_path>，如 knowledge-reroute 其他")
 	}
 
-	pipeline := &Pipeline{
-		LLM:            llmClient,
-		StateDir:       *stateDir,
-		TreeDir:        *treeDir,
-		LLMTimeoutSec:  90,
-		MaxRetries:     3,
+	out, err := RunRerouteWorkflow(context.Background(), WorkflowConfig{
+		LLM:      llmClient,
+		StateDir: *stateDir,
+		TreeDir:  *treeDir,
+	}, RerouteOptions{
+		SourcePath:     fs.Arg(0),
 		SplitThreshold: *splitThreshold,
 		MaxSplitDepth:  *maxSplitDepth,
-	}
-
-	localSink, err := process.NewLocalSink("")
-	if err != nil {
-		return err
-	}
-	ctx, run := process.StartRun(context.Background(), process.RunConfig{
-		Workflow:   "knowledge.reroute",
+	}, ProcessOptions{
 		Entrypoint: "cli",
-		Attrs: map[string]any{
-			"source_path":     fs.Arg(0),
-			"split_threshold": *splitThreshold,
-			"max_split_depth": *maxSplitDepth,
-		},
-		Sinks: []process.Sink{
-			localSink,
-			process.NewConsoleSink(),
-		},
+		Console:    true,
 	})
-	fmt.Printf("[process] run_id=%s events=%s\n", run.ID(), localSink.Path(run.ID()))
-
-	res, err := pipeline.Reroute(ctx, fs.Arg(0))
-	run.End(err, map[string]any{
-		"moved":  res.MovedCount,
-		"stayed": res.StayedCount,
-		"splits": len(res.Splits),
-	})
-	blob, _ := json.MarshalIndent(res, "", "  ")
+	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
+	blob, _ := json.MarshalIndent(out.Result, "", "  ")
 	fmt.Println(string(blob))
 	return err
 }
