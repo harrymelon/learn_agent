@@ -6,7 +6,7 @@
 
 把面经语料（`learn_agent/data/list_data_full.jsonl`，1778 条牛客原始 content）转成一个**自组织的主题题库**：按主题树存储所有面试问题，结构由 LLM 在过程中决定。
 
-不是 RAG（不响应实时查询），是**离线全量**建索引。最终产物会落在 `/Users/xukangcheng/projects/agent/knowledge/`（独立 git 仓，跟 learn_agent 平级）。
+不是 RAG（不响应实时查询），是**离线全量**建索引。最终产物会落在 `../knowledge/`（独立 git 仓，跟 learn_agent 平级）。
 
 当前核心产物就是 `questions.jsonl`：题目本身既是索引，也是后续让 LLM 临时生成复习路径、问答、讲解版本的输入。不要再默认给每个 leaf 生成固定描述/固定答案；那类内容应按用户当次问题动态生成。
 
@@ -74,7 +74,7 @@ knowledge/
 环境变量：`DEEPSEEK_API_KEY` 必须设置。
 
 ```bash
-cd /Users/xukangcheng/projects/agent/learn_agent
+cd learn_agent
 go build -o /tmp/learn_agent_knowledge ./
 ```
 
@@ -233,4 +233,4 @@ main.go 里注册了 4 个 CLI 子命令（`knowledge-ingest` / `knowledge-tree`
 如果接手时发现问题：
 - 看 `knowledge` 仓 git log，每个 commit message 都写了那批做了什么
 - 看 `_state/processed_ids.json` 知道哪些 content_id 已处理
-- raw 数据：`/Users/xukangcheng/projects/agent/learn_agent/data/list_data_full.jsonl`
+- raw 数据：`learn_agent/data/list_data_full.jsonl`

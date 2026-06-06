@@ -67,8 +67,8 @@ func defaultTools(jobManager *job.Manager, llmClient *llm.DeepSeekClient) []mode
 	tools = append(tools, jobs.Tools(jobManager)...)
 	tools = append(tools, knowledge.Tools(
 		llmClient,
-		"/Users/xukangcheng/projects/agent/knowledge/tree",
-		"/Users/xukangcheng/projects/agent/knowledge/_state",
+		"../knowledge/tree",
+		"../knowledge/_state",
 	)...)
 	return tools
 }

@@ -43,8 +43,8 @@ func RunCLI(args []string, llmClient LLMClient) error {
 func RunIngestCLI(args []string, llmClient LLMClient) error {
 	fs := flag.NewFlagSet("knowledge-ingest", flag.ContinueOnError)
 	input := fs.String("input", "data/list_data_full.jsonl", "raw jsonl 输入路径")
-	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
-	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 输出目录")
+	stateDir := fs.String("state", "../knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 输出目录")
 	limit := fs.Int("limit", 0, "只处理前 N 条 raw record，0 表示全量")
 	concurrency := fs.Int("concurrency", 1, "并行 LLM 调用数（默认 1，让 catalog 滚雪球）")
 	splitThreshold := fs.Int("split-threshold", 30, "pool 题数 >= 此值触发 split，0 表示不自动 split")
@@ -88,8 +88,8 @@ func RunIngestCLI(args []string, llmClient LLMClient) error {
 
 func RunSplitCLI(args []string, llmClient LLMClient) error {
 	fs := flag.NewFlagSet("knowledge-split", flag.ContinueOnError)
-	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
-	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
+	stateDir := fs.String("state", "../knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 目录")
 	splitThreshold := fs.Int("split-threshold", 30, "pool 题数 >= 此值触发 split")
 	maxSplitDepth := fs.Int("max-split-depth", 6, "split 路径深度上限")
 	if err := fs.Parse(args); err != nil {
@@ -119,8 +119,8 @@ func RunSplitCLI(args []string, llmClient LLMClient) error {
 
 func RunRerouteCLI(args []string, llmClient LLMClient) error {
 	fs := flag.NewFlagSet("knowledge-reroute", flag.ContinueOnError)
-	stateDir := fs.String("state", "/Users/xukangcheng/projects/agent/knowledge/_state", "knowledge _state 目录")
-	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
+	stateDir := fs.String("state", "../knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 目录")
 	splitThreshold := fs.Int("split-threshold", 30, "重路由后的自动 split 阈值，0 表示不 split")
 	maxSplitDepth := fs.Int("max-split-depth", 6, "split 路径深度上限")
 	if err := fs.Parse(args); err != nil {
@@ -150,7 +150,7 @@ func RunRerouteCLI(args []string, llmClient LLMClient) error {
 
 func RunTreeCLI(args []string) error {
 	fs := flag.NewFlagSet("knowledge-tree", flag.ContinueOnError)
-	treeDir := fs.String("tree", "/Users/xukangcheng/projects/agent/knowledge/tree", "knowledge tree 目录")
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 目录")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
