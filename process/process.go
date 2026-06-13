@@ -38,7 +38,9 @@ type RunConfig struct {
 	Workflow   string
 	Entrypoint string
 	Attrs      map[string]any
-	Sinks      []Sink
+	// Sinks 是本次 run 的额外输出目的地。进程级默认 sinks 由 ConfigureDefaultSinks 注册，
+	// StartRun 会自动追加，业务 workflow 不需要关心默认写文件还是写 SQLite。
+	Sinks []Sink
 }
 
 type Run struct {
@@ -51,6 +53,7 @@ type Recorder struct {
 	workflow   string
 	entrypoint string
 	sinks      []Sink
+	closeSinks []Sink
 	seq        atomic.Uint64
 }
 
@@ -77,11 +80,14 @@ func StartRun(ctx context.Context, cfg RunConfig) (context.Context, *Run) {
 	if cfg.RunID == "" {
 		cfg.RunID = newRunID(cfg.Workflow)
 	}
+	defaultSinks := DefaultSinks()
+	sinks := append(defaultSinks, cfg.Sinks...)
 	rec := &Recorder{
 		runID:      cfg.RunID,
 		workflow:   cfg.Workflow,
 		entrypoint: cfg.Entrypoint,
-		sinks:      cfg.Sinks,
+		sinks:      sinks,
+		closeSinks: cfg.Sinks,
 	}
 	ctx = context.WithValue(ctx, recorderKey, rec)
 	ctx, span := rec.StartSpan(ctx, "run", cfg.Workflow, cfg.Attrs)
@@ -100,7 +106,7 @@ func (r *Run) End(err error, attrs map[string]any) {
 		return
 	}
 	r.span.End(err, attrs)
-	for _, sink := range r.recorder.sinks {
+	for _, sink := range r.recorder.closeSinks {
 		if closer, ok := sink.(closeSink); ok {
 			_ = closer.Close()
 		}

@@ -224,7 +224,7 @@ tools/knowledge/
   agent_tools.go       agent tool wrapper（4 个 tool）
 ```
 
-通用 trace 设计见 `docs/process-trace.md`。knowledge 只发 `knowledge.ingest.*` / `knowledge.split.*` / `knowledge.reroute.*` 事件，事件落盘和展示由外层 sink 决定。
+通用 trace 设计见 `docs/architecture.md`。knowledge 只发 `knowledge.ingest.*` / `knowledge.split.*` / `knowledge.reroute.*` 事件，事件落盘和展示由外层 sink 决定。
 
 main.go 里注册了 4 个 CLI 子命令（`knowledge-ingest` / `knowledge-tree` / `knowledge-split` / `knowledge-reroute`）和 `repl` 用的 agent。
 

@@ -99,8 +99,6 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 					"questions":      res.Questions,
 					"failed_ids":     res.FailedIDs,
 					"splits":         res.Splits,
-					"process_run_id": out.ProcessID,
-					"process_path":   out.ProcessPath,
 					"elapsed_sec":    out.ElapsedSec,
 				}, "", "  ")
 				return string(blob), err
@@ -133,11 +131,9 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 					MaxSplitDepth:  6,
 				}, ProcessOptions{Entrypoint: "agent_tool"})
 				blob, _ := json.MarshalIndent(map[string]any{
-					"splits":         out.Splits,
-					"n_splits":       out.Count,
-					"process_run_id": out.ProcessID,
-					"process_path":   out.ProcessPath,
-					"elapsed_sec":    out.ElapsedSec,
+					"splits":      out.Splits,
+					"n_splits":    out.Count,
+					"elapsed_sec": out.ElapsedSec,
 				}, "", "  ")
 				return string(blob), err
 			},
@@ -187,8 +183,6 @@ func Tools(llm LLMClient, treeDir, stateDir string) []model.Tool {
 				blob, _ := json.MarshalIndent(out.Result, "", "  ")
 				var payload map[string]any
 				_ = json.Unmarshal(blob, &payload)
-				payload["process_run_id"] = out.ProcessID
-				payload["process_path"] = out.ProcessPath
 				payload["elapsed_sec"] = out.ElapsedSec
 				resultBytes, _ := json.MarshalIndent(payload, "", "  ")
 				return string(resultBytes), err

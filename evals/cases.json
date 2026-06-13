@@ -1,0 +1,31 @@
+[
+  {
+    "id": "ready",
+    "prompt": "请只回复 READY，不要输出其他内容。",
+    "assertions": {
+      "status": "ok",
+      "output_contains": "READY",
+      "max_elapsed_ms": 120000,
+      "max_tokens": 2000
+    }
+  },
+  {
+    "id": "list-agent-files",
+    "prompt": "请查看 agent 目录下有哪些 Go 文件，并用一句话概括。",
+    "assertions": {
+      "status": "ok",
+      "output_contains": "agent.go",
+      "max_elapsed_ms": 120000,
+      "max_tokens": 5000
+    }
+  },
+  {
+    "id": "current-time",
+    "prompt": "请调用 current_time 工具获取当前本地时间，然后只用一句话回答。",
+    "assertions": {
+      "status": "ok",
+      "max_elapsed_ms": 120000,
+      "max_tokens": 5000
+    }
+  }
+]

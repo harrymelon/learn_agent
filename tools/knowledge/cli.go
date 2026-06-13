@@ -11,7 +11,7 @@ import (
 
 func IsCLICommand(name string) bool {
 	switch name {
-	case "knowledge-ingest", "knowledge-tree", "knowledge-reroute", "knowledge-split":
+	case "knowledge-ingest", "knowledge-tree", "knowledge-reroute", "knowledge-reroute-small", "knowledge-split", "knowledge-merge-safe":
 		return true
 	default:
 		return false
@@ -23,8 +23,8 @@ func RunCLI(args []string, llmClient LLMClient) error {
 		return fmt.Errorf("用法: knowledge <ingest|tree|reroute|split> ...")
 	}
 	cmd := args[0]
-	if strings.HasPrefix(cmd, "knowledge-") {
-		cmd = strings.TrimPrefix(cmd, "knowledge-")
+	if after, ok := strings.CutPrefix(cmd, "knowledge-"); ok {
+		cmd = after
 	}
 	switch cmd {
 	case "ingest":
@@ -33,8 +33,12 @@ func RunCLI(args []string, llmClient LLMClient) error {
 		return RunTreeCLI(args[1:])
 	case "reroute":
 		return RunRerouteCLI(args[1:], llmClient)
+	case "reroute-small":
+		return RunRerouteSmallCLI(args[1:], llmClient)
 	case "split":
 		return RunSplitCLI(args[1:], llmClient)
+	case "merge-safe":
+		return RunMergeSafeCLI(args[1:])
 	default:
 		return fmt.Errorf("未知 knowledge 命令: %s", args[0])
 	}
@@ -78,7 +82,6 @@ func RunIngestCLI(args []string, llmClient LLMClient) error {
 		Entrypoint: "cli",
 		Console:    true,
 	})
-	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
 	printIngestResult(out.Result, time.Since(start))
 	if err != nil {
 		return err
@@ -107,7 +110,6 @@ func RunSplitCLI(args []string, llmClient LLMClient) error {
 		Entrypoint: "cli",
 		Console:    true,
 	})
-	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
 	blob, _ := json.MarshalIndent(map[string]any{
 		"splits":      out.Splits,
 		"n_splits":    out.Count,
@@ -142,7 +144,44 @@ func RunRerouteCLI(args []string, llmClient LLMClient) error {
 		Entrypoint: "cli",
 		Console:    true,
 	})
-	fmt.Printf("[process] run_id=%s events=%s\n", out.ProcessID, out.ProcessPath)
+	blob, _ := json.MarshalIndent(out.Result, "", "  ")
+	fmt.Println(string(blob))
+	return err
+}
+
+func RunRerouteSmallCLI(args []string, llmClient LLMClient) error {
+	fs := flag.NewFlagSet("knowledge-reroute-small", flag.ContinueOnError)
+	stateDir := fs.String("state", "../knowledge/_state", "knowledge _state 目录")
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 目录")
+	maxItems := fs.Int("max-items", 5, "候选 pool 最大题数；默认 5 表示条目数 < 6")
+	maxDocs := fs.Int("max-docs", 2, "候选 pool 最大来源文档数；默认 2 表示文档数 < 3")
+	maxSiblingRatio := fs.Float64("max-sibling-ratio", 0.10, "候选 pool 题数 / 同级直挂总题数 的上限")
+	minSiblingTotal := fs.Int("min-sibling-total", 20, "同级直挂总题数至少达到该值才认为小节点远小于同级")
+	limit := fs.Int("limit", 0, "最多 reroute 前 N 个候选；0 表示全部")
+	dryRun := fs.Bool("dry-run", false, "只打印候选，不调用 LLM、不写 tree")
+	splitThreshold := fs.Int("split-threshold", 30, "重路由后的自动 split 阈值，0 表示不 split")
+	maxSplitDepth := fs.Int("max-split-depth", 6, "split 路径深度上限")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	out, err := RunRerouteSmallWorkflow(context.Background(), WorkflowConfig{
+		LLM:      llmClient,
+		StateDir: *stateDir,
+		TreeDir:  *treeDir,
+	}, RerouteSmallOptions{
+		MaxItems:        *maxItems,
+		MaxDocs:         *maxDocs,
+		MaxSiblingRatio: *maxSiblingRatio,
+		MinSiblingTotal: *minSiblingTotal,
+		Limit:           *limit,
+		DryRun:          *dryRun,
+		SplitThreshold:  *splitThreshold,
+		MaxSplitDepth:   *maxSplitDepth,
+	}, ProcessOptions{
+		Entrypoint: "cli",
+		Console:    true,
+	})
 	blob, _ := json.MarshalIndent(out.Result, "", "  ")
 	fmt.Println(string(blob))
 	return err
@@ -160,6 +199,21 @@ func RunTreeCLI(args []string) error {
 	}
 	fmt.Print(out)
 	return nil
+}
+
+func RunMergeSafeCLI(args []string) error {
+	fs := flag.NewFlagSet("knowledge-merge-safe", flag.ContinueOnError)
+	treeDir := fs.String("tree", "../knowledge/tree", "knowledge tree 目录")
+	apply := fs.Bool("apply", false, "执行合并；默认只 dry-run")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	out, err := RunMergeSafe(MergeSafeOptions{
+		TreeDir: *treeDir,
+		DryRun:  !*apply,
+	})
+	fmt.Println(FormatMergeSafeResult(out))
+	return err
 }
 
 func ingestRunAttrs(result *IngestResult) map[string]any {
